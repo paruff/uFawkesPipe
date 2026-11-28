@@ -188,7 +188,7 @@ jobs:
 | --- | --- | --- | --- | --- |
 | `reusable-preflight.yml` | The repo's pre-commit hooks at the `pre-commit` and `pre-push` stages, PR size, commit format | `pr-size-limit`, `commit-format`, `emergency-bypass`, `timeout-minutes`, `skip-hooks`, `runner`, `ci-image`, `check-release-match` | `result` | — |
 | `reusable-lint.yml` | Language linters | `languages`, `auto-detect`, `fail-on-warning`, `emergency-bypass`, `timeout-minutes` | `result`, `python-detected`, `shell-detected`, `yaml-detected`, `typescript-detected`, `go-detected` | — |
-| `reusable-security-scanning.yml` | Secret scanning, Trivy, dependency scans, SARIF upload | `scan-type`, `scan-path`, `severity-threshold`, `fail-on-critical`, `upload-sarif`, `gitleaks-config`, `image-ref`, `ignore-unfixed`, `sarif-category` | — | — |
+| `reusable-security-scanning.yml` | Secret scanning, Trivy, dependency scans, SARIF upload | `scan-type`, `scan-path`, `severity-threshold`, `fail-on-critical`, `upload-sarif`, `gitleaks-config`, `image-ref`, `ignore-unfixed`, `sarif-category`, `scanners`, `skip-dirs` | — | — |
 | `reusable-dependency-review.yml` | Dependency review on pull requests | `fail-on-severity`, `comment-summary-in-pr`, `base-ref`, `head-ref`, `deny-licenses` | — | — |
 | `reusable-build.yml` | Build and validate (observability stack config, image pins, coverage gate) | `validate-*`, `*-image`, `fail-on-latest`, `allow-latest`, `enable-coverage-gate`, `coverage-threshold`, `python-version`, `coverage-paths` | — | — |
 | `reusable-tests.yml` | Test tiers (unit, integration, health checks) | `test-tiers`, `python-version`, `run-unit`, `unit-test-command`, `integration-test-command`, `compose-profile`, `compose-file`, `health-endpoints`, `coverage-threshold`, `coverage-paths`, `setup-command` | — | `DATABASE_URL` |
@@ -201,6 +201,17 @@ Every reusable's gate steps fail when their check fails (ci-pipeline spec R5).
 `reusable-security-scanning.yml`: despite its name, `fail-on-critical` (default `true`) fails a
 filesystem scan on any finding at or above `severity-threshold` (default `MEDIUM`). To fail on
 critical findings only, set `severity-threshold: CRITICAL`.
+
+`scan-type` takes a comma-separated list (`secrets,vulnerabilities`); an unknown name fails the job.
+`scanners` and `skip-dirs` apply to the Trivy scan, which runs under `vulnerabilities`. For example,
+to add misconfiguration scanning and leave vendored directories out:
+
+```yaml
+    with:
+      scan-type: secrets,vulnerabilities
+      scanners: vuln,misconfig
+      skip-dirs: platform/apps/*/upstream
+```
 
 **Hook stages in the CI image.** Pass `ci-image: ghcr.io/paruff/ufawkes-ci@sha256:<digest>` to
 `reusable-preflight.yml` and its hook stages run in that container, with the same toolchain as a laptop

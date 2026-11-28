@@ -37,7 +37,9 @@ jobs:
       security-events: write
     uses: ./.github/workflows/reusable-security-scanning.yml
     with:
-      scan-type: vulnerabilities
+      scan-type: secrets, vulnerabilities
+      scanners: vuln,misconfig
+      skip-dirs: tests
       severity-threshold: CRITICAL
       fail-on-critical: false
       upload-sarif: false
