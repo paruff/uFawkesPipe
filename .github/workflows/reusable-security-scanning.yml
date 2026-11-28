@@ -19,7 +19,7 @@ on:
         type: string
         default: "MEDIUM"
       fail-on-critical:
-        description: "Fail workflow on critical vulnerabilities"
+        description: "Fail on any Trivy vulnerability at or above severity-threshold"
         required: false
         type: boolean
         default: true
@@ -155,11 +155,15 @@ jobs:
           SEVERITY_THRESHOLD: ${{ inputs.severity-threshold }}
           IGNORE_UNFIXED: ${{ inputs.ignore-unfixed }}
           SCAN_PATH: ${{ inputs.scan-path }}
+          FAIL_ON_CRITICAL: ${{ inputs.fail-on-critical }}
         run: |
+          exit_code=0
+          if [ "$FAIL_ON_CRITICAL" = "true" ]; then exit_code=1; fi
           trivy fs \
             --scanners vuln \
             --severity "$SEVERITY_THRESHOLD" \
             --ignore-unfixed="$IGNORE_UNFIXED" \
+            --exit-code "$exit_code" \
             --format sarif \
             --output trivy-results.sarif \
             "$SCAN_PATH"
@@ -209,8 +213,9 @@ jobs:
           ignore-unfixed: ${{ inputs.ignore-unfixed }}
           exit-code: "0"
 
+      # always(): a failed gate must still report what it found.
       - name: Upload Trivy results to GitHub Security
-        if: inputs.upload-sarif && (inputs.scan-type == 'all' || inputs.scan-type == 'vulnerabilities')
+        if: always() && hashFiles('trivy-results.sarif') != '' && inputs.upload-sarif && (inputs.scan-type == 'all' || inputs.scan-type == 'vulnerabilities')
         uses: github/codeql-action/upload-sarif@776237d428f23fefc3d9e0fe1962921cbcd53e17  # v4.2.5
         with:
           sarif_file: "trivy-results.sarif"

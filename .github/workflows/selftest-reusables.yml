@@ -29,3 +29,59 @@ jobs:
       fail-on-critical: false
       ignore-unfixed: true
       upload-sarif: false
+
+  security-scanning-fs:
+    name: security-scanning scans a filesystem without gating
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/reusable-security-scanning.yml
+    with:
+      scan-type: vulnerabilities
+      severity-threshold: CRITICAL
+      fail-on-critical: false
+      upload-sarif: false
+
+  # A reusable call that is meant to fail would turn this run red, so this job runs
+  # the reusable's own install and scan steps against a seeded dependency instead.
+  security-scanning-fs-gate:
+    name: security-scanning gates a seeded vulnerable dependency
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      WORKFLOW: .github/workflows/reusable-security-scanning.yml
+      SEVERITY_THRESHOLD: CRITICAL
+      IGNORE_UNFIXED: "true"
+    steps:
+      - name: job-start
+        run: echo "job-start:$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install Trivy as the reusable does
+        run: |
+          yq '.jobs.security-scan.steps[] | select(.name == "Install Trivy*") | .run' "$WORKFLOW" > "$RUNNER_TEMP/install.sh"
+          bash -eo pipefail "$RUNNER_TEMP/install.sh"
+
+      - name: Gate fails the scan only when fail-on-critical is true
+        run: |
+          yq '.jobs.security-scan.steps[] | select(.id == "trivy-fs") | .run' "$WORKFLOW" > "$RUNNER_TEMP/scan.sh"
+          # Written at run time: a committed manifest would trip this repo's own scans.
+          mkdir "$RUNNER_TEMP/seeded"
+          echo "pyyaml==5.3" > "$RUNNER_TEMP/seeded/requirements.txt"  # CVE-2020-14343, critical
+          export SCAN_PATH="$RUNNER_TEMP/seeded"
+
+          if FAIL_ON_CRITICAL=true bash -eo pipefail "$RUNNER_TEMP/scan.sh"; then
+            echo "::error::fail-on-critical=true passed a vulnerable dependency"
+            exit 1
+          fi
+          # Proves the failure above was the finding, not a broken scan.
+          grep -q CVE-2020-14343 trivy-results.sarif
+
+          FAIL_ON_CRITICAL=false bash -eo pipefail "$RUNNER_TEMP/scan.sh"
+          grep -q CVE-2020-14343 trivy-results.sarif
+
+      - name: job-finish
+        if: always()
+        run: echo "job-finish:$(date -u +%Y-%m-%dT%H:%M:%SZ)"
