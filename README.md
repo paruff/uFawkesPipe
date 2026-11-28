@@ -198,6 +198,10 @@ jobs:
 Read the `workflow_call` block of a reusable for the exact types and defaults; they are the contract.
 Every reusable's gate steps fail when their check fails (ci-pipeline spec R5).
 
+`reusable-security-scanning.yml`: despite its name, `fail-on-critical` (default `true`) fails a
+filesystem scan on any finding at or above `severity-threshold` (default `MEDIUM`). To fail on
+critical findings only, set `severity-threshold: CRITICAL`.
+
 **Hook stages in the CI image.** Pass `ci-image: ghcr.io/paruff/ufawkes-ci@sha256:<digest>` to
 `reusable-preflight.yml` and its hook stages run in that container, with the same toolchain as a laptop
 (spec R4). The ref must be this repo's image **by digest**; anything else fails the job. The image is
