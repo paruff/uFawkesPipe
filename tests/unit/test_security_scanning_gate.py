@@ -82,6 +82,8 @@ def run_types(tmp_path, scan_type):
         ("secrets,vulnerabilities", {"secrets", "vulnerabilities"}),
         ("vulnerabilities, container", {"vulnerabilities", "container"}),
         ("all,container", {"secrets", "vulnerabilities", "dependencies", "container"}),
+        # The `==` conditions this replaced ignored case.
+        ("Secrets,CONTAINER", {"secrets", "container"}),
     ],
 )
 def test_scan_type_accepts_a_list(tmp_path, scan_type, selected):
@@ -138,7 +140,11 @@ def test_filesystem_scan_passes_scanners_and_skip_dirs(
     ).stdout.split("\n")
 
     assert args[args.index("--scanners") + 1] == expected
-    assert args[args.index("--skip-dirs") + 1] == skip_dirs
+    # An empty --skip-dirs would override a caller's trivy.yaml, so none is passed.
+    if skip_dirs:
+        assert args[args.index("--skip-dirs") + 1] == skip_dirs
+    else:
+        assert "--skip-dirs" not in args
 
 
 @pytest.mark.parametrize(
