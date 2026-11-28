@@ -19,7 +19,7 @@ on:
         type: string
         default: "MEDIUM"
       fail-on-critical:
-        description: "Fail on any Trivy vulnerability at or above severity-threshold"
+        description: "Fail the job when the Trivy scan finds vulnerabilities"
         required: false
         type: boolean
         default: true
