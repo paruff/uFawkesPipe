@@ -57,15 +57,15 @@ on:
         default: "trivy-filesystem"
       scanners:
         description: >-
-          Trivy scanners, comma-separated (vuln, misconfig, secret, license). Empty means
+          Trivy scanners, comma-separated without spaces (vuln, misconfig, secret, license). Empty means
           vuln for a filesystem scan and Trivy's default for an image scan.
         required: false
         type: string
         default: ""
       skip-dirs:
         description: >-
-          Directories the Trivy filesystem or image scan skips, comma-separated; globs
-          such as platform/apps/*/upstream work.
+          Directories the Trivy filesystem or image scan skips, comma-separated without
+          spaces; globs such as platform/apps/*/upstream work.
         required: false
         type: string
         default: ""
@@ -103,7 +103,7 @@ jobs:
         run: |
           set -f  # no globbing of the input
           selected=""
-          for type in ${SCAN_TYPE//,/ }; do
+          for type in $(tr ',A-Z' ' a-z' <<< "$SCAN_TYPE"); do
             case "$type" in
               all) selected="$selected secrets vulnerabilities dependencies" ;;
               secrets|vulnerabilities|dependencies|container) selected="$selected $type" ;;
@@ -200,7 +200,7 @@ jobs:
           if [ "$FAIL_ON_CRITICAL" = "true" ]; then exit_code=1; fi
           trivy fs \
             --scanners "${SCANNERS:-vuln}" \
-            --skip-dirs "$SKIP_DIRS" \
+            ${SKIP_DIRS:+--skip-dirs "$SKIP_DIRS"} \
             --severity "$SEVERITY_THRESHOLD" \
             --ignore-unfixed="$IGNORE_UNFIXED" \
             --exit-code "$exit_code" \
@@ -221,7 +221,7 @@ jobs:
         run: |
           trivy fs \
             --scanners "${SCANNERS:-vuln}" \
-            --skip-dirs "$SKIP_DIRS" \
+            ${SKIP_DIRS:+--skip-dirs "$SKIP_DIRS"} \
             --severity "$SEVERITY_THRESHOLD" \
             --ignore-unfixed="$IGNORE_UNFIXED" \
             --format table \
@@ -323,6 +323,7 @@ jobs:
           VULNERABILITIES: ${{ steps.types.outputs.vulnerabilities }}
           DEPENDENCIES: ${{ steps.types.outputs.dependencies }}
           CONTAINER: ${{ steps.types.outputs.container }}
+          SCANNERS: ${{ inputs.scanners }}
         run: |
           echo "### Security Scan Summary" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
@@ -335,7 +336,7 @@ jobs:
           echo "**Scans Performed:**" >> $GITHUB_STEP_SUMMARY
 
           if [ "$SECRETS" = "true" ]; then echo "- ✅ Secret scanning (Gitleaks + TruffleHog)" >> $GITHUB_STEP_SUMMARY; fi
-          if [ "$VULNERABILITIES" = "true" ]; then echo "- ✅ Vulnerability scanning (Trivy)" >> $GITHUB_STEP_SUMMARY; fi
+          if [ "$VULNERABILITIES" = "true" ]; then echo "- ✅ Trivy scan (scanners: ${SCANNERS:-default})" >> $GITHUB_STEP_SUMMARY; fi
           if [ "$DEPENDENCIES" = "true" ]; then echo "- ✅ Dependency scanning" >> $GITHUB_STEP_SUMMARY; fi
           if [ "$CONTAINER" = "true" ]; then echo "- ✅ Dockerfile scanning" >> $GITHUB_STEP_SUMMARY; fi
 

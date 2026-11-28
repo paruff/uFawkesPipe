@@ -203,8 +203,8 @@ filesystem scan on any finding at or above `severity-threshold` (default `MEDIUM
 critical findings only, set `severity-threshold: CRITICAL`.
 
 `scan-type` takes a comma-separated list (`secrets,vulnerabilities`); an unknown name fails the job.
-`scanners` and `skip-dirs` apply to the Trivy scan, which runs under `vulnerabilities`. For example,
-to add misconfiguration scanning and leave vendored directories out:
+`scanners` and `skip-dirs` (comma-separated, no spaces) apply to the Trivy scan, which runs under
+`vulnerabilities`. For example, to add misconfiguration scanning and leave vendored directories out:
 
 ```yaml
     with:
