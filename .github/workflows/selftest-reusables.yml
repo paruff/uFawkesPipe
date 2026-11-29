@@ -8,12 +8,24 @@ on:
   pull_request:
     paths:
       - ".github/workflows/reusable-security-scanning.yml"
+      - ".github/workflows/reusable-terraform.yml"
+      - "tests/fixtures/terraform/**"
       - ".github/workflows/selftest-reusables.yml"
 
 permissions:
   contents: read
 
 jobs:
+  terraform:
+    name: terraform checks a clean module
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-terraform.yml
+    with:
+      root-directory: tests/fixtures/terraform
+      # Run the tools even when a PR changes only the workflow.
+      changed-only: false
+
   security-scanning-image:
     name: security-scanning scans an image
     # Scans the public CI image by digest. Not a gate on that image's findings

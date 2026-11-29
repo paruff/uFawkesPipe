@@ -1,0 +1,129 @@
+name: Reusable Terraform
+
+on:
+  workflow_call:
+    inputs:
+      root-directory:
+        description: "Directory to run fmt, validate and tflint under"
+        required: false
+        type: string
+        default: "."
+      terraform-version:
+        description: "Terraform version"
+        required: false
+        type: string
+        default: "1.15.8"
+      tflint-version:
+        description: "TFLint version, with the leading v"
+        required: false
+        type: string
+        default: "v0.64.0"
+      changed-only:
+        description: >-
+          Run the checks only when a Terraform file changed in this pull request or push.
+          The job reports a check either way.
+        required: false
+        type: boolean
+        default: true
+      extra-paths:
+        description: >-
+          More git pathspecs, space or newline separated, whose change also runs the checks:
+          files read with file() or templatefile(), or the caller's workflow file.
+        required: false
+        type: string
+        default: ""
+      timeout-minutes:
+        description: "Job timeout in minutes"
+        required: false
+        type: number
+        default: 15
+
+permissions: {}  # deny all at workflow level; grant per job below
+
+jobs:
+  # One job that always runs, so the check name is always reported; the steps skip.
+  terraform:
+    name: Terraform
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - name: job-start
+        run: |
+          echo "job-start:$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "sha:${{ github.sha }}"
+          echo "workflow:${{ github.workflow }}"
+          echo "job:${{ github.job }}"
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0  # the base commit must be there to diff against
+          persist-credentials: false
+
+      # Fails open: no base, or a diff that errors, runs the checks.
+      - name: Detect Terraform changes
+        id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          CHANGED_ONLY: ${{ inputs.changed-only }}
+          EXTRA_PATHS: ${{ inputs.extra-paths }}
+        run: |
+          set -f  # git expands the pathspecs, not the shell
+          if [ "$CHANGED_ONLY" = "true" ] && git diff --quiet --no-renames "$BASE" HEAD -- \
+            '*.tf' '*.tfvars' '*.tf.json' '*.tftest.hcl' '*.tfmock.hcl' \
+            '*.terraform.lock.hcl' '*.tflint.hcl' $EXTRA_PATHS; then
+            echo "::notice::No Terraform file changed; checks skipped"
+            echo "terraform=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "terraform=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Terraform
+        if: steps.changes.outputs.terraform == 'true'
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e  # v4.0.1
+        with:
+          terraform_version: ${{ inputs.terraform-version }}
+          terraform_wrapper: false
+
+      - name: Terraform fmt check
+        if: steps.changes.outputs.terraform == 'true'
+        working-directory: ${{ inputs.root-directory }}
+        run: terraform fmt -check -recursive -diff
+
+      - name: Terraform init and validate (per module)
+        if: steps.changes.outputs.terraform == 'true'
+        working-directory: ${{ inputs.root-directory }}
+        shell: bash
+        run: |
+          dirs=$(find . -type f \( -name '*.tf' -o -name '*.tf.json' \) -not -path '*/.terraform/*' -exec dirname {} \; | sort -u)
+          if [ -z "$dirs" ]; then
+            echo "::error::No .tf or .tf.json files under root-directory"
+            exit 1
+          fi
+          while IFS= read -r dir; do
+            echo "=== $dir ==="
+            terraform -chdir="$dir" init -backend=false -input=false -no-color
+            terraform -chdir="$dir" validate -no-color
+          done <<< "$dirs"
+
+      - name: Setup TFLint
+        if: steps.changes.outputs.terraform == 'true'
+        uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337  # v6.3.2
+        with:
+          tflint_version: ${{ inputs.tflint-version }}
+          github_token: ${{ github.token }}
+
+      - name: Run TFLint (recursive)
+        if: steps.changes.outputs.terraform == 'true'
+        working-directory: ${{ inputs.root-directory }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}  # plugin downloads are rate limited without it
+        run: |
+          tflint --init --recursive
+          tflint --recursive
+
+      - name: job-finish
+        if: always()
+        run: echo "job-finish:$(date -u +%Y-%m-%dT%H:%M:%SZ)"

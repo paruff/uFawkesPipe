@@ -95,6 +95,9 @@ class TestWorkflowValidation:
             # sigstore's cosign installer, as in uFawkesAI's image workflow.
             "docker/",
             "sigstore/",
+            # reusable-terraform.yml: the tools' own setup actions.
+            "hashicorp/",
+            "terraform-linters/",
         ]
         for f in workflow_files:
             with open(f) as fh:

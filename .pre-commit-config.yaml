@@ -144,15 +144,19 @@ repos:
     rev: v1.109.3
     hooks:
       - id: terraform_fmt
+        exclude: ^tests/fixtures/terraform/  # self-test fixture
         name: Terraform format
         args: ["--args=-recursive"]
       - id: terraform_validate
+        exclude: ^tests/fixtures/terraform/  # self-test fixture
         name: Terraform validate
         args: ["--hook-config=--retry-once-with-cleanup=true"]
       - id: terraform_tflint
+        exclude: ^tests/fixtures/terraform/  # self-test fixture
         name: Terraform lint (TFLint)
         args: ["--args=--config=__GIT_WORKING_DIR__/.tflint.hcl"]
       - id: terraform_docs
+        exclude: ^tests/fixtures/terraform/  # self-test fixture
         name: Terraform docs
         args: ["--args=--config=.terraform-docs.yml"]
 
@@ -170,7 +174,7 @@ repos:
           - LICENSE
           - --comment-style
           - "#"
-        exclude: ^(\.github/|\.pre-commit-config\.yaml|\.yamllint|platform/apps/.*/upstream/|examples/)
+        exclude: ^(\.github/|\.pre-commit-config\.yaml|\.yamllint|platform/apps/.*/upstream/|examples/|tests/fixtures/terraform/)
 
   # ============================================================================
   # Type-check Pipe's own code (shift-left spec R2, decided 2026-10-06): mypy for
