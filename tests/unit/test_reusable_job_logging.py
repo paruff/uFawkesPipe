@@ -7,11 +7,14 @@ import yaml
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
 
+# Reusable means it declares workflow_call, whatever the filename (YAML reads `on` as True).
 # Jobs that call another reusable have no steps or timeout of their own.
 JOBS = [
     pytest.param(job, id=f"{path.name}:{job_id}")
-    for path in sorted(WORKFLOWS.glob("reusable-*.yml"))
-    for job_id, job in yaml.safe_load(path.read_text())["jobs"].items()
+    for path in sorted(WORKFLOWS.glob("*.yml"))
+    for workflow in [yaml.safe_load(path.read_text())]
+    if "workflow_call" in workflow[True]
+    for job_id, job in workflow["jobs"].items()
     if "uses" not in job
 ]
 
