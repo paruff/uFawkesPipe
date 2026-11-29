@@ -23,6 +23,16 @@ on:
         required: false
         type: string
         default: ""
+      exclude-paths:
+        description: "Paths to leave out, space or newline separated; a match excludes everything under it; `*` also matches `/`"
+        required: false
+        type: string
+        default: ""
+      policy-paths:
+        description: "Files or directories (YAML, JSON, Dockerfiles) checked against policy-directory only, space or newline separated; globs allowed"
+        required: false
+        type: string
+        default: ""
       policy-directory:
         description: "Directory of Conftest (Rego v1) policies; empty skips the policy check"
         required: false
@@ -131,6 +141,9 @@ jobs:
           CHART_DIRS: ${{ inputs.chart-dirs }}
           MANIFEST_PATHS: ${{ inputs.manifest-paths }}
           APPLICATION_PATHS: ${{ inputs.application-paths }}
+          EXCLUDE_PATHS: ${{ inputs.exclude-paths }}
+          POLICY_PATHS: ${{ inputs.policy-paths }}
+          POLICY_DIRECTORY: ${{ inputs.policy-directory }}
           REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
           KUBERNETES_VERSION: ${{ inputs.kubernetes-version }}
           RENDERED: ${{ runner.temp }}/rendered
@@ -150,6 +163,23 @@ jobs:
             shift
             # -L: a symlinked manifest is checked too.
             find -L "$path" "$@" -type f \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' \) | sort
+          }
+          # read, not `for`: the patterns must not expand against the checkout.
+          read -r -d '' -a excludes <<< "$EXCLUDE_PATHS" || true
+          excluded() {  # path
+            local path="${1#./}" pattern
+            path="${path%/}"
+            for pattern in "${excludes[@]}"; do
+              pattern="${pattern#./}"
+              pattern="${pattern%/}"
+              # Unquoted on purpose: it is a pattern.
+              # shellcheck disable=SC2053
+              if [[ "$path" == $pattern || "$path" == $pattern/* ]]; then
+                echo "Excluded: $1"
+                return 0
+              fi
+            done >&2
+            return 1
           }
           kube_version=()
           [ "$KUBERNETES_VERSION" = master ] || kube_version=(--kube-version "$KUBERNETES_VERSION")
@@ -264,12 +294,14 @@ jobs:
 
           # Unquoted on purpose: split the list and expand its globs.
           for dir in $KUSTOMIZE_DIRS; do
+            ! excluded "$dir" || continue
             echo "=== kustomize $dir ==="
             next "$dir.yaml"
             kustomize build "$dir" > "$out"
             require_manifest "$dir"
           done
           for dir in $CHART_DIRS; do
+            ! excluded "$dir" || continue
             echo "=== helm $dir ==="
             helm_dependencies "$dir"
             helm lint "$dir"
@@ -279,10 +311,11 @@ jobs:
           done
           for path in $MANIFEST_PATHS; do
             [ -e "$path" ] || { echo "::error::$path does not exist"; exit 1; }
-            files=$(manifest_files "$path")
+            files=$(manifest_files "${path%/}")
             found=0
             while IFS= read -r file; do
               [ -n "$file" ] || continue
+              ! excluded "$file" || continue
               next "$file"
               cp "$file" "$out"
               ! grep -qE '^kind:|"kind"[[:space:]]*:' "$out" || found=1
@@ -294,11 +327,11 @@ jobs:
             | select(.kind == "Application" and ((.apiVersion // "") | test("^app\.k8s\.io/") | not))'
           for path in $APPLICATION_PATHS; do
             [ -e "$path" ] || fail "$path does not exist"
-            files=$(manifest_files "$path")
+            files=$(manifest_files "${path%/}")
             found=0
             while IFS= read -r file; do
               # Files that never say Application are not parsed: they may be Helm templates.
-              [ -n "$file" ] && grep -q Application "$file" || continue
+              [ -n "$file" ] && ! excluded "$file" && grep -q Application "$file" || continue
               documents=$(yq -o=json -I=0 "$applications" "$file") || fail "$file is not valid YAML"
               while IFS= read -r document; do
                 [ -n "$document" ] || continue
@@ -318,8 +351,28 @@ jobs:
             done <<< "$files"
             [ "$found" -eq 1 ] || fail "$path holds no Argo CD Application"
           done
-          if [ "$n" -eq 0 ]; then
-            fail "Nothing to check: set kustomize-dirs, chart-dirs, manifest-paths or application-paths"
+          # Checked in place by Conftest only: conftest picks the parser from the file name.
+          : > "$RENDERED.files"
+          : > "$RENDERED.dockerfiles"
+          for path in $POLICY_PATHS; do
+            [ -n "$POLICY_DIRECTORY" ] || fail "policy-paths needs policy-directory"
+            [ -e "$path" ] || fail "$path does not exist"
+            files=$(find -L "${path%/}" -type f \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' \
+              -o -name 'Dockerfile*' -o -name '*.Dockerfile' \) ! -name '*.dockerignore' | sort)
+            found=0
+            while IFS= read -r file; do
+              [ -n "$file" ] || continue
+              ! excluded "$file" || continue
+              found=1
+              case "$file" in
+                *.yaml | *.yml | *.json) echo "$file" >> "$RENDERED.files" ;;
+                *) echo "$file" >> "$RENDERED.dockerfiles" ;;
+              esac
+            done <<< "$files"
+            [ "$found" -eq 1 ] || fail "$path has no file to check"
+          done
+          if [ "$n" -eq 0 ] && [ ! -s "$RENDERED.files" ] && [ ! -s "$RENDERED.dockerfiles" ]; then
+            fail "Nothing to check: set kustomize-dirs, chart-dirs, manifest-paths, application-paths or policy-paths"
           fi
 
       - name: Validate schemas (kubeconform)
@@ -362,7 +415,19 @@ jobs:
             echo "::error::No policies (deny, violation or warn rules in *.rego) in policy-directory $POLICY_DIRECTORY"
             exit 1
           fi
-          conftest test --policy "$POLICY_DIRECTORY" --all-namespaces "$RENDERED"
+          # Every group runs, so one failure does not hide the others.
+          status=0
+          check() { conftest test --policy "$POLICY_DIRECTORY" --all-namespaces "$@" || status=1; }
+          [ -z "$(ls -A "$RENDERED")" ] || check "$RENDERED"
+          if [ -s "$RENDERED.files" ]; then
+            mapfile -t files < "$RENDERED.files"
+            check "${files[@]}"
+          fi
+          if [ -s "$RENDERED.dockerfiles" ]; then
+            mapfile -t files < "$RENDERED.dockerfiles"
+            check --parser dockerfile "${files[@]}"
+          fi
+          exit "$status"
 
       - name: job-finish
         if: always()

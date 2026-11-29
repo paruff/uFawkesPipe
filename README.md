@@ -190,7 +190,7 @@ jobs:
 | `reusable-lint.yml` | Language linters | `languages`, `auto-detect`, `formatter`, `mypy-paths`, `pylint-paths`, `python-requirements`, `fail-on-warning`, `emergency-bypass`, `timeout-minutes` | `result`, `python-detected`, `shell-detected`, `yaml-detected`, `typescript-detected`, `go-detected` | — |
 | `reusable-security-scanning.yml` | Secret scanning, Trivy, dependency scans, SARIF upload | `scan-type`, `scan-path`, `severity-threshold`, `fail-on-critical`, `upload-sarif`, `gitleaks-config`, `image-ref`, `ignore-unfixed`, `sarif-category`, `scanners`, `skip-dirs` | — | — |
 | `reusable-terraform.yml` | Terraform `fmt -check`, per-module `init -backend=false` and `validate`, `tflint --recursive` | `root-directory`, `terraform-version`, `tflint-version`, `changed-only`, `extra-paths`, `timeout-minutes` | — | — |
-| `reusable-manifests.yml` | `kustomize build`, `helm lint` and `template`, Argo CD `Application` sources, `kubeconform` schema validation, Conftest policies | `kustomize-dirs`, `chart-dirs`, `manifest-paths`, `application-paths`, `policy-directory`, `kubernetes-version`, `schema-locations`, `ignore-missing-schemas`, `*-version`, `timeout-minutes` | — | — |
+| `reusable-manifests.yml` | `kustomize build`, `helm lint` and `template`, Argo CD `Application` sources, `kubeconform` schema validation, Conftest policies | `kustomize-dirs`, `chart-dirs`, `manifest-paths`, `application-paths`, `policy-paths`, `exclude-paths`, `policy-directory`, `kubernetes-version`, `schema-locations`, `ignore-missing-schemas`, `*-version`, `timeout-minutes` | — | — |
 | `reusable-image-build.yml` | Build and push one image with Buildx | `image-name`, `registry`, `context`, `file`, `platforms`, `tags`, `timeout-minutes` | `image`, `image-ref`, `digest`, `tag` | `registry-username`, `registry-password` |
 | `reusable-sbom.yml` | Syft SBOM of an image or a source directory | `image-ref`, `scan-path`, `format`, `upload-artifact`, `artifact-name` | `artifact-name` | `registry-username`, `registry-password` |
 | `reusable-image-sign.yml` | Keyless cosign sign, SBOM attestation and verify | `image-ref`, `attest-sbom`, `sbom-artifact`, `sbom-type`, `certificate-identity-regexp`, `certificate-oidc-issuer`, `source-repository`, `cosign-version` | `image-ref` | `registry-username`, `registry-password` |
@@ -299,10 +299,34 @@ separated and may use globs (no `**`; paths with spaces are not supported):
       ignore-missing-schemas: true
 ```
 
-The job fails if all four lists are empty or a listed source yields no manifest, so a glob must
-match only directories that render something (there is no exclude). `manifest-paths`
-takes every `.yaml`, `.yml` and `.json` file under a path, so keep `kustomization.yaml` and Helm
-values files out of it. `kubeconform` runs with `-strict`. Charts are rendered with their default values.
+The job fails if there is nothing to check, or a listed source yields no manifest (no file, for
+`policy-paths`). `manifest-paths` takes every `.yaml`, `.yml` and `.json` file under a path, so
+exclude `kustomization.yaml` and Helm values files from it. `kubeconform` runs with `-strict`. Charts
+are rendered with their default values.
+
+`policy-paths` takes files or directories that Conftest checks as they are, with no schema validation:
+every `.yaml`, `.yml`, `.json`, `Dockerfile*` and `*.Dockerfile` file. It needs `policy-directory`.
+A YAML file that does not parse, such as a Helm template, fails, so exclude it. A Dockerfile reaches a
+policy as a list of instructions (`input[i].Cmd`, `input[i].Value`).
+
+`exclude-paths` leaves paths out of every list, including directories a `kustomize-dirs` or
+`chart-dirs` glob matches (for example one that renders nothing on purpose). A pattern is matched
+against the path from the repository root and also excludes everything under it. `*` also matches `/`,
+and `*/vendor` does not match a top-level `vendor`, so list both for any depth:
+
+```yaml
+    with:
+      policy-paths: platform
+      policy-directory: policy/kubernetes
+      exclude-paths: |
+        platform/vendor */vendor
+        platform/upstream */upstream
+        */node_modules
+```
+
+An excluded Application file is not rendered; use `directory.exclude` in the Application to change
+what its own source renders. A list entry whose files are all excluded still fails, except in
+`kustomize-dirs` and `chart-dirs`.
 
 Custom resources have no built-in schema. Give their schemas in `schema-locations`, one
 [kubeconform location template](https://github.com/yannh/kubeconform#overriding-schemas-location)
@@ -322,7 +346,7 @@ YAML (kubeconform's `openapi2jsonschema.py` converts one), and `-strict` does no
 local schemas out of `manifest-paths`. A resource with no schema in any location fails the job;
 `ignore-missing-schemas: true` skips it instead, and then a mistyped path or URL skips silently too.
 
-With `policy-directory` set, Conftest tests the rendered manifests against every namespace in it, and
+With `policy-directory` set, Conftest tests the rendered manifests and the `policy-paths` files against every namespace in it, and
 the job fails if no `.rego` file there (`_test.rego` aside) has a `deny`, `violation` or `warn` rule. Without it, no policy check runs.
 
 `application-paths` takes files or directories and renders every `source` or `sources` entry of each
