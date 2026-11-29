@@ -137,7 +137,7 @@ jobs:
               pkg=$(echo "$pkg" | xargs)
               COV_ARGS="$COV_ARGS --cov=$pkg"
             done
-            COV_ARGS="$COV_ARGS --cov-report=term-missing --cov-fail-under=$THRESHOLD"
+            COV_ARGS="$COV_ARGS --cov-report=term-missing --cov-report=xml --cov-fail-under=$THRESHOLD"
           fi
           eval "$UNIT_TEST_COMMAND $COV_ARGS"
 
@@ -443,7 +443,7 @@ jobs:
 
   # ─── Documentation Lint (from former docs-lint.yml) ───────────────────
   required-files:
-    name: Required files
+    name: Required Files
     if: contains(inputs.test-tiers, 'docs')
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -523,7 +523,7 @@ jobs:
         run: echo "job-finish:$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
   markdown-lint:
-    name: Markdown lint
+    name: Markdown Lint
     if: contains(inputs.test-tiers, 'docs')
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -548,7 +548,7 @@ jobs:
         run: echo "job-finish:$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
   link-check:
-    name: Check links
+    name: Check Links
     if: contains(inputs.test-tiers, 'docs')
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -65,7 +65,7 @@ permissions: {}  # deny all at workflow level; grant per job below
 
 jobs:
   build:
-    name: Build and push
+    name: Build and Push
     runs-on: ubuntu-latest
     permissions:
       contents: read

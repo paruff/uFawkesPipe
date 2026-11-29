@@ -8,6 +8,20 @@ on:
         required: false
         type: number
         default: 400
+      pr-size-mode:
+        description: >-
+          warn (comment only) or block (fail over pr-size-limit unless the PR has
+          the large-pr-approved label)
+        required: false
+        type: string
+        default: "warn"
+      pre-commit-scope:
+        description: >-
+          Files the pre-commit and pre-push hooks check: all, or changed (the PR or
+          push range; every file when there is no range to compare)
+        required: false
+        type: string
+        default: "all"
       commit-format:
         description: "Enforce commit message format (conventional)"
         required: false
@@ -171,17 +185,42 @@ jobs:
             echo "${stage//-/_}=${SKIP_INPUT}${SKIP_INPUT:+${list:+,}}${list}" >> "$GITHUB_OUTPUT"
           done
 
+      - name: Work out which files to check
+        id: files
+        if: steps.bypass.outputs.skipped != 'true'
+        env:
+          SCOPE: ${{ inputs.pre-commit-scope }}
+          FROM_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          TO_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          args="--all-files"
+          case "$SCOPE" in
+            all) ;;
+            changed)
+              # New branches, force pushes and manual runs have no base: check everything.
+              if git cat-file -e "${FROM_REF}^{commit}" 2>/dev/null; then
+                args="--from-ref ${FROM_REF} --to-ref ${TO_REF}"
+              else
+                echo "::notice::No base commit to compare with; checking all files"
+              fi
+              ;;
+            *) echo "::error::pre-commit-scope must be all or changed, got '${SCOPE}'"; exit 1 ;;
+          esac
+          echo "args=${args}" >> "$GITHUB_OUTPUT"
+
       - name: Run pre-commit hooks (pre-commit stage)
         if: steps.bypass.outputs.skipped != 'true'
         env:
           SKIP: ${{ steps.skip.outputs.pre_commit }}
-        run: pre-commit run --all-files --show-diff-on-failure
+          RANGE_ARGS: ${{ steps.files.outputs.args }}
+        run: pre-commit run $RANGE_ARGS --show-diff-on-failure
 
       - name: Run pre-commit hooks (pre-push stage)
         if: steps.bypass.outputs.skipped != 'true'
         env:
           SKIP: ${{ steps.skip.outputs.pre_push }}
-        run: pre-commit run --all-files --show-diff-on-failure --hook-stage pre-push
+          RANGE_ARGS: ${{ steps.files.outputs.args }}
+        run: pre-commit run $RANGE_ARGS --show-diff-on-failure --hook-stage pre-push
 
       # ── Local Preflight Script ──────────────────────────────────────────────
       - name: Run local preflight checks
@@ -201,8 +240,15 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
         env:
           PR_SIZE_LIMIT: ${{ inputs.pr-size-limit }}
+          PR_SIZE_MODE: ${{ inputs.pr-size-mode }}
         with:
           script: |
+            const mode = process.env.PR_SIZE_MODE;
+            if (mode !== 'warn' && mode !== 'block') {
+              core.setFailed(`pr-size-mode must be warn or block, got '${mode}'`);
+              return;
+            }
+
             const { data: pr } = await github.rest.pulls.get({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -214,17 +260,22 @@ jobs:
             const hasOverrideLabel = pr.labels.some(l => l.name === 'large-pr-approved');
             const hasBypassLabel = pr.labels.some(l => l.name === 'emergency-bypass');
 
-            if (hasBypassLabel) {
+            // In block mode only the emergency-bypass input (which skips this
+            // step) opens the gate; the label alone does not.
+            if (hasBypassLabel && mode === 'warn') {
               console.log(`⚠️ Emergency bypass active: ${changed} lines changed`);
               return;
             }
 
             if (changed > limit && !hasOverrideLabel) {
-              // Warn-only: size limits guide, not block
               core.warning(
                 `⚠️ PR size: ${changed} lines changed (limit: ${limit}). ` +
                 `Large PRs slow down review — consider splitting into smaller chunks.`
               );
+
+              const advice = mode === 'block'
+                ? 'To merge it as is, a maintainer applies the `large-pr-approved` label and re-runs this check.'
+                : 'To suppress this warning, apply the `large-pr-approved` label.';
 
               // Post a one-time PR comment as guidance
               const { data: comments } = await github.rest.issues.listComments({
@@ -236,20 +287,23 @@ jobs:
               const marker = '<!-- pr-size-warning -->';
               const hasExistingComment = comments.some(c => c.body.includes(marker));
               if (!hasExistingComment) {
-                // Warn-only: a missing issues:write grant (the job only requests
-                // pull-requests:read) must not turn this guidance comment into a
-                // hard failure — core.warning() above already surfaced the size
-                // warning regardless of whether the comment succeeds.
+                // The job only requests pull-requests:read, so the comment may be
+                // refused. core.warning() and the block below do not depend on it.
                 try {
                   await github.rest.issues.createComment({
                     owner: context.repo.owner,
                     repo: context.repo.repo,
                     issue_number: context.issue.number,
-                    body: `${marker}\n## ⚠️ Large PR Detected\n\nThis PR changes **${changed} lines** (limit: ${limit}).\n\nLarge PRs are harder to review and more likely to introduce bugs. Consider splitting into smaller, focused PRs.\n\n> To suppress this warning, apply the \`large-pr-approved\` label.`
+                    body: `${marker}\n## ⚠️ Large PR Detected\n\nThis PR changes **${changed} lines** (limit: ${limit}).\n\nLarge PRs are harder to review and more likely to introduce bugs. Consider splitting into smaller, focused PRs.\n\n> ${advice}`
                   });
                 } catch (err) {
                   core.warning(`Could not post large-PR guidance comment (non-blocking): ${err.message}`);
                 }
+              }
+              if (mode === 'block') {
+                core.setFailed(
+                  `PR size: ${changed} lines changed (limit: ${limit}). Split the PR, or have a maintainer apply large-pr-approved.`
+                );
               }
             } else if (changed > limit) {
               core.warning(`⚠️ Large PR override active: ${changed} lines changed. Human approved.`);

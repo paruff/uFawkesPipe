@@ -94,7 +94,7 @@ permissions: {}  # deny all at workflow level; grant per job below
 
 jobs:
   test:
-    name: Lint and test
+    name: Lint and Test
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -209,7 +209,7 @@ jobs:
       cosign-version: ${{ inputs.cosign-version }}
 
   gitops:
-    name: GitOps bump
+    name: GitOps Bump
     needs: [build, sign]
     if: inputs.manifest-file != ''
     concurrency:
