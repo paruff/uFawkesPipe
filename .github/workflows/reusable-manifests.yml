@@ -293,15 +293,20 @@ jobs:
           }
 
           # Unquoted on purpose: split the list and expand its globs.
+          kept=0
           for dir in $KUSTOMIZE_DIRS; do
             ! excluded "$dir" || continue
+            kept=1
             echo "=== kustomize $dir ==="
             next "$dir.yaml"
             kustomize build "$dir" > "$out"
             require_manifest "$dir"
           done
+          [ -z "${KUSTOMIZE_DIRS//[[:space:]]/}" ] || [ "$kept" -eq 1 ] || fail "exclude-paths leaves nothing in kustomize-dirs"
+          kept=0
           for dir in $CHART_DIRS; do
             ! excluded "$dir" || continue
+            kept=1
             echo "=== helm $dir ==="
             helm_dependencies "$dir"
             helm lint "$dir"
@@ -309,6 +314,7 @@ jobs:
             helm template release-name "$dir" --include-crds "${kube_version[@]}" > "$out"
             require_manifest "$dir"
           done
+          [ -z "${CHART_DIRS//[[:space:]]/}" ] || [ "$kept" -eq 1 ] || fail "exclude-paths leaves nothing in chart-dirs"
           for path in $MANIFEST_PATHS; do
             [ -e "$path" ] || { echo "::error::$path does not exist"; exit 1; }
             files=$(manifest_files "${path%/}")

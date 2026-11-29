@@ -325,8 +325,8 @@ and `*/vendor` does not match a top-level `vendor`, so list both for any depth:
 ```
 
 An excluded Application file is not rendered; use `directory.exclude` in the Application to change
-what its own source renders. A list entry whose files are all excluded still fails, except in
-`kustomize-dirs` and `chart-dirs`.
+what its own source renders. A `manifest-paths`, `application-paths` or `policy-paths` entry with
+everything excluded fails, and so does a `kustomize-dirs` or `chart-dirs` list with no directory left.
 
 Custom resources have no built-in schema. Give their schemas in `schema-locations`, one
 [kubeconform location template](https://github.com/yannh/kubeconform#overriding-schemas-location)
