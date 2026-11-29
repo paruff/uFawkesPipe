@@ -190,7 +190,7 @@ jobs:
 | `reusable-lint.yml` | Language linters | `languages`, `auto-detect`, `formatter`, `mypy-paths`, `pylint-paths`, `python-requirements`, `fail-on-warning`, `emergency-bypass`, `timeout-minutes` | `result`, `python-detected`, `shell-detected`, `yaml-detected`, `typescript-detected`, `go-detected` | — |
 | `reusable-security-scanning.yml` | Secret scanning, Trivy, dependency scans, SARIF upload | `scan-type`, `scan-path`, `severity-threshold`, `fail-on-critical`, `upload-sarif`, `gitleaks-config`, `image-ref`, `ignore-unfixed`, `sarif-category`, `scanners`, `skip-dirs` | — | — |
 | `reusable-terraform.yml` | Terraform `fmt -check`, per-module `init -backend=false` and `validate`, `tflint --recursive` | `root-directory`, `terraform-version`, `tflint-version`, `changed-only`, `extra-paths`, `timeout-minutes` | — | — |
-| `reusable-manifests.yml` | `kustomize build`, `helm lint` and `template`, `kubeconform` schema validation, Conftest policies | `kustomize-dirs`, `chart-dirs`, `manifest-paths`, `policy-directory`, `kubernetes-version`, `ignore-missing-schemas`, `*-version`, `timeout-minutes` | — | — |
+| `reusable-manifests.yml` | `kustomize build`, `helm lint` and `template`, Argo CD `Application` sources, `kubeconform` schema validation, Conftest policies | `kustomize-dirs`, `chart-dirs`, `manifest-paths`, `application-paths`, `policy-directory`, `kubernetes-version`, `ignore-missing-schemas`, `*-version`, `timeout-minutes` | — | — |
 | `reusable-image-build.yml` | Build and push one image with Buildx | `image-name`, `registry`, `context`, `file`, `platforms`, `tags`, `timeout-minutes` | `image`, `image-ref`, `digest`, `tag` | `registry-username`, `registry-password` |
 | `reusable-sbom.yml` | Syft SBOM of an image or a source directory | `image-ref`, `scan-path`, `format`, `upload-artifact`, `artifact-name` | `artifact-name` | `registry-username`, `registry-password` |
 | `reusable-image-sign.yml` | Keyless cosign sign, SBOM attestation and verify | `image-ref`, `attest-sbom`, `sbom-artifact`, `sbom-type`, `certificate-identity-regexp`, `certificate-oidc-issuer`, `source-repository`, `cosign-version` | `image-ref` | `registry-username`, `registry-password` |
@@ -294,11 +294,12 @@ separated and may use globs (no `**`; paths with spaces are not supported):
       kustomize-dirs: overlays/*
       chart-dirs: charts/api
       manifest-paths: k8s
+      application-paths: apps
       policy-directory: policy/kubernetes
       ignore-missing-schemas: true
 ```
 
-The job fails if all three lists are empty or a listed source yields no manifest, so a glob must
+The job fails if all four lists are empty or a listed source yields no manifest, so a glob must
 match only directories that render something (there is no exclude). `manifest-paths`
 takes every `.yaml`, `.yml` and `.json` file under a path, so keep `kustomization.yaml` and Helm
 values files out of it. `kubeconform` runs with `-strict`; custom resources have no built-in schema,
@@ -306,7 +307,24 @@ so set `ignore-missing-schemas: true` if you have them. Charts are rendered with
 
 With `policy-directory` set, Conftest tests the rendered manifests against every namespace in it, and
 the job fails if no `.rego` file there (`_test.rego` aside) has a `deny`, `violation` or `warn` rule. Without it, no policy check runs.
-Argo CD `Application` sources are not rendered.
+
+`application-paths` takes files or directories and renders every `source` or `sources` entry of each
+Argo CD `Application` found there; other documents, including ApplicationSets, are ignored. A YAML or
+JSON file there that mentions `Application` must parse. Rendered:
+
+- Helm charts from public HTTP and OCI repositories, with `releaseName`, `values`, `valuesObject` and
+  `skipCrds`. The namespace is `destination.namespace`. An `oci://` `repoURL` that ends in the chart
+  name is taken as the whole chart reference.
+- Paths in the calling repository: a Helm chart, a kustomization or a plain directory (`recurse`,
+  `include`, `exclude`). They are read from the checkout, not from `targetRevision`.
+
+The job fails on an Application it cannot render this way: a path in another repository, a private
+chart repository, a `helm` or `directory` block that does not fit the files at the path, an
+`.argocd-source*.yaml` override, or any other source setting (`valueFiles`, `parameters`, `kustomize`,
+`plugin`, jsonnet, `{a,b}` patterns). A path given by directory cannot exclude one Application; list files to do that.
+Helm gets no cluster API list, so templates gated on `.Capabilities.APIVersions` may render less than
+in the cluster.
+Applications that deploy other Applications render custom resources, so set `ignore-missing-schemas: true`.
 
 **Images.** The golden path composes the other three and the security scan. Test runs on every call;
 the rest only on a push to the default branch:
