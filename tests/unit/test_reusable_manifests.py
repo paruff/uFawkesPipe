@@ -64,6 +64,7 @@ def run(name, cwd, files=(), dirs=(), **env):
         "REPOSITORY": "https://github.com/acme/platform",
         "KUBERNETES_VERSION": "master",
         "IGNORE_MISSING_SCHEMAS": "false",
+        "SCHEMA_LOCATIONS": "",
         "RENDERED": str(cwd / "rendered"),
     }
     result = subprocess.run(
@@ -189,6 +190,23 @@ def test_schema_check_is_strict_over_the_rendered_manifests(tmp_path, ignore):
     assert "-strict" in call
     assert call.endswith(str(tmp_path / "rendered"))
     assert ("-ignore-missing-schemas" in call) == (ignore == "true")
+
+
+def test_caller_schema_locations_are_searched_after_the_built_in_ones(tmp_path):
+    template = "https://schemas.test/{{ .Group }}/{{ .ResourceKind }}.json"
+    result, calls = run(
+        "Validate schemas (kubeconform)",
+        tmp_path,
+        IGNORE_MISSING_SCHEMAS="true",
+        # One per line: a template may contain spaces.
+        SCHEMA_LOCATIONS=f"  {template}\n\nschemas/*.json  \n",
+    )
+    assert result.returncode == 0, result.stderr
+    expected = (
+        f"-schema-location default -schema-location {template}"
+        " -schema-location schemas/*.json"
+    )
+    assert all(expected in call for call in calls)
 
 
 def policy(cwd, name, body):
