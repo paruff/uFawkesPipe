@@ -181,7 +181,7 @@ at the commit SHA of a release tag, with the tag as a comment**, and keeps no co
 ```yaml
 jobs:
   preflight:
-    uses: paruff/uFawkesPipe/.github/workflows/reusable-preflight.yml@<40-hex SHA of the tag> # v1.14.0-beta.1
+    uses: paruff/uFawkesPipe/.github/workflows/reusable-preflight.yml@<40-hex SHA of the tag> # v3.1.0
 ```
 
 | Reusable | Does | Inputs | Outputs | Secrets |
