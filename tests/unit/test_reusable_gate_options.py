@@ -120,37 +120,72 @@ def test_lint_defaults_keep_todays_behaviour():
         assert inputs[name]["default"] == ""
 
 
-def detect(repo, base):
+def detect(repo, base, requirements=""):
     out = repo.parent / "out"
     out.write_text("")
     script = step("reusable-lint.yml", "detect-changes", "Detect languages")["run"]
-    return run(script, repo, BASE=base, GITHUB_OUTPUT=str(out)), out.read_text()
+    result = run(
+        script, repo, BASE=base, REQUIREMENTS=requirements, GITHUB_OUTPUT=str(out)
+    )
+    assert result.returncode == 0, result.stderr
+    return dict(line.split("=") for line in out.read_text().split())
 
 
-def test_detection_sees_the_changed_languages(repo):
+def test_detection_sees_every_commit_since_the_base(repo):
     base = git(repo, "rev-parse", "HEAD")
     commit(repo, "app.py")
-    result, out = detect(repo, base)
-    assert result.returncode == 0, result.stderr
-    assert "python=true" in out
-    assert "shell=false" in out
+    commit(repo, "notes.md")
+    out = detect(repo, base)
+    assert out["python"] == "true"
+    assert out["shell"] == "false"
 
 
-def test_detection_fails_when_the_base_is_missing(repo):
-    result, _ = detect(repo, "0" * 40)
-    assert result.returncode != 0
+@pytest.mark.parametrize("base", ["", "0" * 40])
+def test_detection_without_a_base_lints_every_language(repo, base):
+    assert set(detect(repo, base).values()) == {"true"}
 
 
-def test_detection_has_history_and_its_failure_fails_the_summary():
-    jobs = load("reusable-lint.yml")["jobs"]
+@pytest.mark.parametrize(
+    "path", ["types.pyi", "pyproject.toml", "mypy.ini", "requirements-dev.txt", "deps"]
+)
+def test_python_checks_run_when_their_configuration_changes(repo, path):
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, path)
+    assert detect(repo, base, requirements="deps")["python"] == "true"
+
+
+def test_detection_has_history_and_every_event_base():
+    steps = load("reusable-lint.yml")["jobs"]["detect-changes"]["steps"]
     checkout = next(
-        s
-        for s in jobs["detect-changes"]["steps"]
-        if s.get("uses", "").startswith("actions/checkout@")
+        s for s in steps if s.get("uses", "").startswith("actions/checkout@")
     )
     assert checkout["with"]["fetch-depth"] == 0
-    summary = step("reusable-lint.yml", "lint-summary", "Check all lint jobs")
-    assert "needs.detect-changes.result" in summary["run"]
+    base = step("reusable-lint.yml", "detect-changes", "Detect languages")["env"][
+        "BASE"
+    ]
+    for source in ("pull_request.base.sha", "merge_group.base_sha", "event.before"):
+        assert source in base
+    s = step("reusable-preflight.yml", "preflight", "Work out which files to check")
+    assert "merge_group.base_sha" in s["env"]["FROM_REF"]
+
+
+@pytest.mark.parametrize(
+    "results,passes",
+    [
+        ("success success skipped", True),
+        ("success failure skipped", False),
+        # A job that hits timeout-minutes reports cancelled, not failure.
+        ("success cancelled skipped", False),
+        ("cancelled skipped skipped", False),
+    ],
+)
+def test_lint_summary(tmp_path, results, passes):
+    s = step("reusable-lint.yml", "lint-summary", "Check all lint jobs")
+    assert s["env"]["RESULTS"] == "${{ join(needs.*.result, ' ') }}"
+    out = tmp_path / "out"
+    result = run(s["run"], tmp_path, RESULTS=results, GITHUB_OUTPUT=str(out))
+    assert (result.returncode == 0) is passes
+    assert out.read_text().strip() == f"result={'pass' if passes else 'fail'}"
 
 
 # ── reusable-preflight: changed-files mode ─────────────────────────────────
@@ -203,7 +238,7 @@ def test_both_hook_stages_use_the_scope(stage):
     s = step(
         "reusable-preflight.yml", "preflight", f"Run pre-commit hooks ({stage} stage)"
     )
-    assert "$FILES" in s["run"]
+    assert "$RANGE_ARGS" in s["run"]
     assert "--all-files" not in s["run"]
 
 
