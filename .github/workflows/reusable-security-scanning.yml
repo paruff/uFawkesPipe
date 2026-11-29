@@ -239,6 +239,8 @@ jobs:
           format: "sarif"
           output: "trivy-results.sarif"
           severity: ${{ inputs.severity-threshold }}
+          # Without this, trivy-action scans every severity for SARIF and gates on them.
+          limit-severities-for-sarif: true
           ignore-unfixed: ${{ inputs.ignore-unfixed }}
           scanners: ${{ inputs.scanners }}
           skip-dirs: ${{ inputs.skip-dirs }}

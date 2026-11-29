@@ -102,6 +102,7 @@ jobs:
 
       - name: Artifact name
         id: name
+        if: inputs.upload-artifact
         shell: bash
         env:
           ARTIFACT_NAME: ${{ inputs.artifact-name }}

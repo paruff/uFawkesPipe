@@ -148,10 +148,22 @@ jobs:
 
       - name: Attest SBOM
         if: inputs.attest-sbom
+        shell: bash
         env:
           DIGEST_REF: ${{ steps.digest.outputs.image-ref }}
           SBOM_TYPE: ${{ inputs.sbom-type }}
-        run: cosign attest --yes --predicate sbom.json --type "$SBOM_TYPE" "$DIGEST_REF"
+        run: |
+          # An SBOM in one format must not be attested under the other's type.
+          case "$SBOM_TYPE" in
+            cyclonedx) marker=bomFormat ;;
+            spdxjson) marker=spdxVersion ;;
+            *) marker="" ;;
+          esac
+          if [ -n "$marker" ] && ! grep -q "\"$marker\"" sbom.json; then
+            echo "::error::sbom.json is not a $SBOM_TYPE SBOM"
+            exit 1
+          fi
+          cosign attest --yes --predicate sbom.json --type "$SBOM_TYPE" "$DIGEST_REF"
 
       - name: Verify
         shell: bash

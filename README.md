@@ -194,7 +194,7 @@ jobs:
 | `reusable-image-build.yml` | Build and push one image with Buildx | `image-name`, `registry`, `context`, `file`, `platforms`, `tags`, `timeout-minutes` | `image`, `image-ref`, `digest`, `tag` | `registry-username`, `registry-password` |
 | `reusable-sbom.yml` | Syft SBOM of an image or a source directory | `image-ref`, `scan-path`, `format`, `upload-artifact`, `artifact-name` | `artifact-name` | `registry-username`, `registry-password` |
 | `reusable-image-sign.yml` | Keyless cosign sign, SBOM attestation and verify | `image-ref`, `attest-sbom`, `sbom-artifact`, `sbom-type`, `certificate-identity-regexp`, `certificate-oidc-issuer`, `source-repository`, `cosign-version` | `image-ref` | `registry-username`, `registry-password` |
-| `reusable-python-service-golden-path.yml` | Lint, test, build, scan, SBOM, sign, GitOps image bump | `image-name`, `working-directory`, `python-version`, `requirements`, `ruff-version`, `coverage-source`, `test-path`, `coverage-fail-under`, `platforms`, `severity-threshold`, `manifest-file`, `auto-merge` | `image-ref` | — |
+| `reusable-python-service-golden-path.yml` | Lint, test, build, scan, SBOM, sign, GitOps image bump | `image-name`, `working-directory`, `python-version`, `requirements`, `ruff-version`, `coverage-source`, `test-path`, `coverage-fail-under`, `platforms`, `severity-threshold`, `manifest-file`, `auto-merge`, `certificate-identity-regexp`, `certificate-oidc-issuer`, `cosign-version` | `image-ref` | — |
 | `reusable-dependency-review.yml` | Dependency review on pull requests | `fail-on-severity`, `comment-summary-in-pr`, `base-ref`, `head-ref`, `deny-licenses` | — | — |
 | `reusable-build.yml` | Build and validate (observability stack config, image pins, coverage gate) | `validate-*`, `*-image`, `fail-on-latest`, `allow-latest`, `enable-coverage-gate`, `coverage-threshold`, `python-version`, `coverage-paths` | — | — |
 | `reusable-tests.yml` | Test tiers (unit, integration, health checks) | `test-tiers`, `python-version`, `run-unit`, `unit-test-command`, `integration-test-command`, `compose-profile`, `compose-file`, `health-endpoints`, `coverage-threshold`, `coverage-paths`, `setup-command` | — | `DATABASE_URL` |
@@ -298,6 +298,18 @@ Moving from Fawkes' workflows:
 | `service-name` | `image-name`, `working-directory: services/<name>`, `manifest-file` |
 | `:latest` also pushed | not pushed; add `type=raw,value=latest` to the build's `tags` if you must |
 | GitOps PR merged at once | `auto-merge: true` (golden path) |
+| Manifest found under `services/<name>/k8s` | set `manifest-file`; without it the bump is skipped and the run is still green |
+| `image-name` was `nps` | `image-name: org/nps` (the full path under `ghcr.io`) |
+| smart-alerting built `linux/amd64` only | `platforms: linux/amd64` |
+| SBOM artifact `sbom-<name>-<tag>` | `sbom`, or `sbom-<org>-<name>` from the golden path |
+| SARIF category `trivy-image-<name>` | `trivy-image-<org>/<name>`; alerts under the old category are not carried over |
+| SBOM package count in the run summary | not reported |
+| latest ruff installed | a pinned ruff, unless your requirements install one |
+
+Limits. The golden path scans without a registry login, so a private package fails at the scan,
+after the push. A multi-platform image is scanned and catalogued for the runner's platform only.
+For ghcr.io, do not pass `registry-username` as a secret: GitHub masks it and drops job outputs that
+contain it, including `image-ref`.
 
 Images are signed with cosign v3, which stores signatures as OCI referrers; check that your admission
 controller reads them, or set `cosign-version`. `image-ref` must start with the registry host. The SBOM of a multi-platform image covers the
