@@ -99,6 +99,7 @@ jobs:
   test-summary:
     name: Test Summary
     runs-on: ubuntu-latest
+    timeout-minutes: 2
     needs: [unit-tests, smoke-tests]
     if: always()
     steps:
