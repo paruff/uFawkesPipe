@@ -33,3 +33,9 @@ def test_security_scan_still_gates_every_severity_and_secrets() -> None:
         "CRITICAL",
     }
     assert inputs["scanners"] == "vuln,secret"
+
+
+def test_python_format_check_uses_the_formatter_this_repo_uses() -> None:
+    # The reusable defaults to black; this repo's hooks format with ruff.
+    jobs = yaml.safe_load((WORKFLOWS / "ci-pipeline.yml").read_text())["jobs"]
+    assert jobs["lint"]["with"]["formatter"] == "ruff"
