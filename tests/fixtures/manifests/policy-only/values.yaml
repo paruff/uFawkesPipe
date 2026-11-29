@@ -1,0 +1,2 @@
+# Not a manifest: kubeconform would reject it.
+replicaCount: 2

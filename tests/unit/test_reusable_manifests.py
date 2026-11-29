@@ -1,4 +1,4 @@
-"""Behaviour of reusable-manifests.yml: rendering, schema and policy checks (#325)."""
+"""Behaviour of reusable-manifests.yml: rendering, schema and policy checks (#325, #336)."""
 
 import os
 import re
@@ -61,6 +61,9 @@ def run(name, cwd, files=(), dirs=(), **env):
         "CHART_DIRS": "",
         "MANIFEST_PATHS": "",
         "APPLICATION_PATHS": "",
+        "EXCLUDE_PATHS": "",
+        "POLICY_PATHS": "",
+        "POLICY_DIRECTORY": "",
         "REPOSITORY": "https://github.com/acme/platform",
         "KUBERNETES_VERSION": "master",
         "IGNORE_MISSING_SCHEMAS": "false",
@@ -221,6 +224,8 @@ def policy(cwd, name, body):
 )
 def test_policy_check_tests_the_rendered_manifests(tmp_path, head):
     policy(tmp_path, "k8s/deny.rego", f"package main\n\n{head}\n}}\n")
+    (tmp_path / "rendered").mkdir()
+    (tmp_path / "rendered" / "1-a.yaml").write_text("kind: ConfigMap\n")
     result, calls = run(
         "Check policies (Conftest)", tmp_path, POLICY_DIRECTORY="policy"
     )
@@ -248,6 +253,144 @@ def test_policy_directory_without_policies_fails(tmp_path, name, body):
     assert result.returncode != 0
     assert "No policies" in result.stdout
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    "exclude",
+    [
+        "m/vendor */node_modules",
+        "./m/vendor/\n*/node_modules/\n",  # a leading ./ or trailing / changes nothing
+        "m/vendor/* */node_modules/*",
+    ],
+)
+def test_excluded_files_are_not_checked(tmp_path, exclude):
+    result, _ = run(
+        "Render manifests",
+        tmp_path,
+        files=["m/a.yaml", "m/vendor/b.yaml", "m/x/node_modules/c.yaml"],
+        MANIFEST_PATHS="./m/",
+        EXCLUDE_PATHS=exclude,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    (name,) = rendered(tmp_path)
+    assert name.endswith("m_a.yaml")
+
+
+def test_excluded_directories_are_not_built(tmp_path):
+    result, calls = run(
+        "Render manifests",
+        tmp_path,
+        dirs=["k/a", "k/empty", "c/a", "c/broken"],
+        KUSTOMIZE_DIRS="k/*/",
+        CHART_DIRS="c/*",
+        EXCLUDE_PATHS="k/empty c/broken",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [c for c in calls if "empty" in c or "broken" in c] == []
+    assert len(rendered(tmp_path)) == 2
+
+
+@pytest.mark.parametrize(
+    "env",
+    [{"MANIFEST_PATHS": "m"}, {"KUSTOMIZE_DIRS": "m"}, {"POLICY_PATHS": "m"}],
+)
+def test_excluding_everything_fails(tmp_path, env):
+    result, _ = run(
+        "Render manifests",
+        tmp_path,
+        files=["m/a.yaml"],
+        EXCLUDE_PATHS="m",
+        POLICY_DIRECTORY="policy",
+        **env,
+    )
+    assert result.returncode != 0
+    assert "::error::" in result.stdout
+
+
+@pytest.mark.parametrize("kind", ["KUSTOMIZE_DIRS", "CHART_DIRS"])
+def test_excluding_a_whole_directory_list_fails_beside_other_inputs(tmp_path, kind):
+    result, _ = run(
+        "Render manifests",
+        tmp_path,
+        files=["m/a.yaml"],
+        dirs=["k/a"],
+        MANIFEST_PATHS="m",
+        EXCLUDE_PATHS="k",
+        **{kind: "k/*"},
+    )
+    assert result.returncode != 0
+    assert "::error::" in result.stdout
+
+
+def listed(cwd, kind):
+    return sorted((cwd / f"rendered.{kind}").read_text().splitlines())
+
+
+def test_policy_only_paths_are_listed_and_not_rendered(tmp_path):
+    result, calls = run(
+        "Render manifests",
+        tmp_path,
+        files=[
+            "p/values.yaml",
+            "p/b.json",
+            "p/Dockerfile",
+            "p/sub/Dockerfile.dev",
+            "p/api.Dockerfile",
+            "p/Dockerfile.dockerignore",
+            "p/vendor/Dockerfile",
+            "p/vendor/c.yaml",
+            "p/README.md",
+            "Dockerfile",
+        ],
+        POLICY_PATHS="p Dockerfile",
+        EXCLUDE_PATHS="p/vendor",
+        POLICY_DIRECTORY="policy",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == []
+    assert rendered(tmp_path) == []
+    assert listed(tmp_path, "files") == ["p/b.json", "p/values.yaml"]
+    assert listed(tmp_path, "dockerfiles") == [
+        "Dockerfile",
+        "p/Dockerfile",
+        "p/api.Dockerfile",
+        "p/sub/Dockerfile.dev",
+    ]
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"POLICY_PATHS": "p"},  # no policy-directory: nothing would check them
+        {"POLICY_PATHS": "missing", "POLICY_DIRECTORY": "policy"},
+        {"POLICY_PATHS": "docs", "POLICY_DIRECTORY": "policy"},
+    ],
+)
+def test_policy_only_paths_that_would_check_nothing_fail(tmp_path, env):
+    result, _ = run(
+        "Render manifests", tmp_path, files=["p/a.yaml", "docs/README.md"], **env
+    )
+    assert result.returncode != 0
+    assert "::error::" in result.stdout
+
+
+@pytest.mark.parametrize("failing", ["", "a.yaml"])
+def test_policy_check_covers_policy_only_files_and_dockerfiles(tmp_path, failing):
+    policy(tmp_path, "deny.rego", "deny contains msg if {\n}\n")
+    (tmp_path / "rendered").mkdir()
+    values = f"p/broken-{failing}" if failing else "p/a.yaml"
+    (tmp_path / "rendered.files").write_text(f"{values}\np/b.yaml\n")
+    (tmp_path / "rendered.dockerfiles").write_text("p/Dockerfile\n")
+    result, calls = run(
+        "Check policies (Conftest)", tmp_path, POLICY_DIRECTORY="policy"
+    )
+    # A failure in one group still reports the others.
+    assert (result.returncode != 0) == bool(failing)
+    common = "conftest test --policy policy --all-namespaces"
+    assert calls == [
+        f"{common} {values} p/b.yaml",
+        f"{common} --parser dockerfile p/Dockerfile",
+    ]
 
 
 # GitHub's runners ship yq; the Woodpecker unit-test image does not.
@@ -467,6 +610,15 @@ def test_a_value_helm_would_read_as_a_flag_fails(tmp_path, source):
     result, calls = render_apps(tmp_path)
     assert result.returncode != 0
     assert calls == []
+
+
+@needs_yq
+def test_an_excluded_application_is_not_rendered(tmp_path):
+    application(tmp_path, chart())
+    application(tmp_path, chart(chart="broken"), name="apps/vendor/application.yaml")
+    result, _ = render_apps(tmp_path, EXCLUDE_PATHS="apps/vendor")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert len(rendered(tmp_path)) == 1
 
 
 @needs_yq

@@ -80,7 +80,7 @@ jobs:
       changed-only: false
 
   manifests:
-    name: manifests validates kustomize, helm, plain and Argo CD sources
+    name: manifests validates kustomize, helm, plain, Argo CD and policy-only sources
     permissions:
       contents: read
     uses: ./.github/workflows/reusable-manifests.yml
@@ -89,6 +89,8 @@ jobs:
       chart-dirs: tests/fixtures/manifests/chart
       manifest-paths: tests/fixtures/manifests/plain
       application-paths: tests/fixtures/manifests/applications
+      policy-paths: tests/fixtures/manifests/policy-only
+      exclude-paths: tests/fixtures/manifests/policy-only/vendor
       policy-directory: tests/fixtures/manifests/policy
       schema-locations: tests/fixtures/manifests/schemas/{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json
 
