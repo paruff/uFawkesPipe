@@ -206,7 +206,11 @@ def test_caller_schema_locations_are_searched_after_the_built_in_ones(tmp_path):
         f"-schema-location default -schema-location {template}"
         " -schema-location schemas/*.json"
     )
-    assert all(expected in call for call in calls)
+    probe, call = calls
+    assert expected in call
+    # A caller's copy of a core schema must not let a mistyped version pass the probe.
+    assert "-schema-location default" in probe
+    assert "schemas" not in probe
 
 
 def policy(cwd, name, body):
