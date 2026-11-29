@@ -25,6 +25,13 @@ on:
         required: false
         type: boolean
         default: true
+      extra-paths:
+        description: >-
+          More git pathspecs, space or newline separated, whose change also runs the checks:
+          files read with file() or templatefile(), or the caller's workflow file.
+        required: false
+        type: string
+        default: ""
       timeout-minutes:
         description: "Job timeout in minutes"
         required: false
@@ -53,6 +60,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0  # the base commit must be there to diff against
+          persist-credentials: false
 
       # Fails open: no base, or a diff that errors, runs the checks.
       - name: Detect Terraform changes
@@ -60,9 +68,12 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           CHANGED_ONLY: ${{ inputs.changed-only }}
+          EXTRA_PATHS: ${{ inputs.extra-paths }}
         run: |
+          set -f  # git expands the pathspecs, not the shell
           if [ "$CHANGED_ONLY" = "true" ] && git diff --quiet --no-renames "$BASE" HEAD -- \
-            '*.tf' '*.tfvars' '*.tf.json' '*.tftest.hcl' '*.terraform.lock.hcl' '*.tflint.hcl'; then
+            '*.tf' '*.tfvars' '*.tf.json' '*.tftest.hcl' '*.tfmock.hcl' \
+            '*.terraform.lock.hcl' '*.tflint.hcl' $EXTRA_PATHS; then
             echo "::notice::No Terraform file changed; checks skipped"
             echo "terraform=false" >> "$GITHUB_OUTPUT"
           else
@@ -86,9 +97,9 @@ jobs:
         working-directory: ${{ inputs.root-directory }}
         shell: bash
         run: |
-          dirs=$(find . -type f -name '*.tf' -not -path '*/.terraform/*' -exec dirname {} \; | sort -u)
+          dirs=$(find . -type f \( -name '*.tf' -o -name '*.tf.json' \) -not -path '*/.terraform/*' -exec dirname {} \; | sort -u)
           if [ -z "$dirs" ]; then
-            echo "::error::No .tf files under root-directory"
+            echo "::error::No .tf or .tf.json files under root-directory"
             exit 1
           fi
           while IFS= read -r dir; do

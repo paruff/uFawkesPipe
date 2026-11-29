@@ -144,19 +144,19 @@ repos:
     rev: v1.109.3
     hooks:
       - id: terraform_fmt
-        exclude: ^tests/fixtures/terraform/  # selftest-reusables.yml checks it
+        exclude: ^tests/fixtures/terraform/  # self-test fixture
         name: Terraform format
         args: ["--args=-recursive"]
       - id: terraform_validate
-        exclude: ^tests/fixtures/terraform/  # selftest-reusables.yml checks it
+        exclude: ^tests/fixtures/terraform/  # self-test fixture
         name: Terraform validate
         args: ["--hook-config=--retry-once-with-cleanup=true"]
       - id: terraform_tflint
-        exclude: ^tests/fixtures/terraform/  # selftest-reusables.yml checks it
+        exclude: ^tests/fixtures/terraform/  # self-test fixture
         name: Terraform lint (TFLint)
         args: ["--args=--config=__GIT_WORKING_DIR__/.tflint.hcl"]
       - id: terraform_docs
-        exclude: ^tests/fixtures/terraform/  # selftest-reusables.yml checks it
+        exclude: ^tests/fixtures/terraform/  # self-test fixture
         name: Terraform docs
         args: ["--args=--config=.terraform-docs.yml"]
 
