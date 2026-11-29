@@ -309,16 +309,21 @@ With `policy-directory` set, Conftest tests the rendered manifests against every
 the job fails if no `.rego` file there (`_test.rego` aside) has a `deny`, `violation` or `warn` rule. Without it, no policy check runs.
 
 `application-paths` takes files or directories and renders every `source` or `sources` entry of each
-Argo CD `Application` found there; other documents, including ApplicationSets, are ignored. Rendered:
+Argo CD `Application` found there; other documents, including ApplicationSets, are ignored. A YAML or
+JSON file there that mentions `Application` must parse. Rendered:
 
 - Helm charts from public HTTP and OCI repositories, with `releaseName`, `values`, `valuesObject` and
-  `skipCrds`. The namespace is `destination.namespace`.
+  `skipCrds`. The namespace is `destination.namespace`. An `oci://` `repoURL` that ends in the chart
+  name is taken as the whole chart reference.
 - Paths in the calling repository: a Helm chart, a kustomization or a plain directory (`recurse`,
   `include`, `exclude`). They are read from the checkout, not from `targetRevision`.
 
 The job fails on an Application it cannot render this way: a path in another repository, a private
-chart repository, or any other source setting (`valueFiles`, `parameters`, `kustomize`, `plugin`, jsonnet,
-`{a,b}` patterns). A path given by directory cannot exclude one Application; list files to do that.
+chart repository, a `helm` or `directory` block that does not fit the files at the path, an
+`.argocd-source*.yaml` override, or any other source setting (`valueFiles`, `parameters`, `kustomize`,
+`plugin`, jsonnet, `{a,b}` patterns). A path given by directory cannot exclude one Application; list files to do that.
+Helm gets no cluster API list, so templates gated on `.Capabilities.APIVersions` may render less than
+in the cluster.
 Applications that deploy other Applications render custom resources, so set `ignore-missing-schemas: true`.
 
 **Images.** The golden path composes the other three and the security scan. Test runs on every call;

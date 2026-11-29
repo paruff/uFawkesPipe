@@ -388,6 +388,67 @@ def test_an_application_that_cannot_be_rendered_fails(tmp_path, source):
     assert "::error::" in result.stdout or "broken" in str(source)
 
 
+HEAD = '"apiVersion": "argoproj.io/v1alpha1", "kind": "Application"'
+
+
+@needs_yq
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{" + HEAD + ', "metadata": {"name": "x"}, "spec": {}}\n',
+        "{apiVersion: argoproj.io/v1alpha1, kind: Application, spec: {}}\n",
+        "apiVersion: argoproj.io/v1alpha1\nkind: !!str Application\nspec: {}\n",
+        "  apiVersion: argoproj.io/v1alpha1\n  kind: Application\n  spec: {}\n",
+        "kind: Application\n{{ not yaml\n",
+        "apiVersion: v1\nkind: List\nitems:\n- {" + HEAD + ", spec: {}}\n",
+        "apiVersion: argoproj.io/v1\nkind: Application\nspec: {}\n",
+    ],
+)
+def test_no_way_of_writing_an_application_skips_it(tmp_path, text):
+    # Next to a good one, so "holds no Application" cannot be what fails it.
+    application(tmp_path, chart())
+    (tmp_path / "apps" / "other.yaml").write_text(text)
+    result, _ = render_apps(tmp_path)
+    assert result.returncode != 0
+    assert "::error::" in result.stdout
+
+
+@needs_yq
+@pytest.mark.parametrize(
+    "files,extra",
+    [
+        (["d/kustomization.yaml"], {"helm": {"values": "a: 1"}}),
+        (["d/a.yaml"], {"helm": {"releaseName": "x"}}),
+        (["d/kustomization.yaml"], {"directory": {"recurse": True}}),
+        (["d/Chart.yaml"], {"directory": {"recurse": True}}),
+        (["d/a.yaml", "d/.argocd-source.yaml"], {}),
+        (["d/a.yaml", "d/.argocd-source-web.yaml"], {}),
+    ],
+)
+def test_settings_argo_cd_would_apply_differently_fail(tmp_path, files, extra):
+    application(tmp_path, {"repoURL": IN_REPO, "path": "d", **extra})
+    result, calls = render_apps(tmp_path, files=files)
+    assert result.returncode != 0
+    assert "::error::" in result.stdout
+    assert calls == []
+
+
+@needs_yq
+@pytest.mark.parametrize(
+    "source",
+    [
+        chart(helm={"releaseName": "--post-renderer=sh"}),
+        chart(chart="--post-renderer=sh"),
+        chart(targetRevision="--post-renderer=sh"),
+    ],
+)
+def test_a_value_helm_would_read_as_a_flag_fails(tmp_path, source):
+    application(tmp_path, source)
+    result, calls = render_apps(tmp_path)
+    assert result.returncode != 0
+    assert calls == []
+
+
 @needs_yq
 @pytest.mark.parametrize("paths", ["missing", "apps"])
 def test_application_path_without_an_application_fails(tmp_path, paths):
