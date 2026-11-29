@@ -2,4 +2,5 @@
 
 
 def answer() -> int:
+    """Return the answer the test expects."""
     return 42

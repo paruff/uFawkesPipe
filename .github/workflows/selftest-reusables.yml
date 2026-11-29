@@ -17,12 +17,58 @@ on:
       - ".github/workflows/reusable-image-sign.yml"
       - ".github/workflows/reusable-python-service-golden-path.yml"
       - "tests/fixtures/python-service/**"
+      - ".github/workflows/reusable-preflight.yml"
+      - ".github/workflows/reusable-lint.yml"
+      - ".github/workflows/reusable-tests.yml"
+      - ".github/workflows/reusable-coverage-comment.yml"
       - ".github/workflows/selftest-reusables.yml"
 
 permissions:
   contents: read
 
 jobs:
+  preflight-options:
+    name: preflight blocks on size and checks the changed range
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/reusable-preflight.yml
+    with:
+      pr-size-mode: block
+      # Not this PR's gate: proves the block path runs, under a limit it will not reach.
+      pr-size-limit: 100000
+      pre-commit-scope: changed
+      ci-image: ghcr.io/paruff/ufawkes-ci@sha256:575c812d55ca8f9c4faa5afb77dbb721969f8e866448fe7641e835be79057ee0
+
+  lint-options:
+    name: lint runs ruff format, mypy and pylint
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-lint.yml
+    with:
+      formatter: ruff
+      python-requirements: tests/fixtures/python-service/requirements-dev.txt
+      mypy-paths: tests/fixtures/python-service/app
+      pylint-paths: tests/fixtures/python-service/app
+
+  coverage-report:
+    name: tests write a coverage report
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-tests.yml
+    with:
+      test-tiers: unit
+      setup-command: pip install -r tests/fixtures/python-service/requirements-dev.txt
+      unit-test-command: PYTHONPATH=tests/fixtures/python-service pytest tests/fixtures/python-service/tests
+      coverage-paths: tests/fixtures/python-service/app
+
+  coverage-comment:
+    name: coverage is commented on the pull request
+    needs: [coverage-report]
+    permissions:
+      pull-requests: write
+    uses: ./.github/workflows/reusable-coverage-comment.yml
+
   terraform:
     name: terraform checks a clean module
     permissions:
