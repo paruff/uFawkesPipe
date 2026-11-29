@@ -49,7 +49,7 @@ def commit(repo, path):
     return git(repo, "rev-parse", "HEAD")
 
 
-def detect(repo, base, changed_only="true"):
+def detect(repo, base, changed_only="true", extra_paths=""):
     out = repo.parent / "out"
     out.write_text("")
     result = run(
@@ -57,6 +57,7 @@ def detect(repo, base, changed_only="true"):
         repo,
         BASE=base,
         CHANGED_ONLY=changed_only,
+        EXTRA_PATHS=extra_paths,
         GITHUB_OUTPUT=str(out),
     )
     assert result.returncode == 0, result.stderr
@@ -79,6 +80,7 @@ def repo(tmp_path):
         "infra/env/dev.tfvars",
         "infra/main.tf.json",
         "infra/tests/a.tftest.hcl",
+        "infra/tests/a.tfmock.hcl",
         "infra/.terraform.lock.hcl",
         ".tflint.hcl",
         "infra/módulo/main.tf",
@@ -112,6 +114,17 @@ def test_unknown_base_runs_the_checks(repo, base):
 def test_changed_only_false_always_runs(repo):
     base = git(repo, "rev-parse", "HEAD")
     assert detect(repo, base, changed_only="false") == "terraform=true"
+
+
+@pytest.mark.parametrize(
+    "path", ["infra/values.yaml", "infra/m/policies/a.json", "ci/tf.yml"]
+)
+def test_extra_paths_run_the_checks(repo, path):
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, path)
+    assert detect(repo, base) == "terraform=false"
+    # One pathspec per line; the shell must not expand the globs itself.
+    assert detect(repo, base, extra_paths="infra/**\nci/*.yml\n") == "terraform=true"
 
 
 def validate(tmp_path, files, fail_in="never"):
@@ -151,6 +164,16 @@ def test_validates_each_module_directory_once(tmp_path):
         "-chdir=./b c init -backend=false -input=false -no-color",
         "-chdir=./b c validate -no-color",
     ]
+
+
+def test_validates_a_json_only_module(tmp_path):
+    result, calls = validate(tmp_path, ["j/main.tf.json"])
+    assert result.returncode == 0, result.stderr
+    assert "-chdir=./j validate -no-color" in calls
+
+
+def test_checkout_leaves_no_token_behind():
+    assert step("Checkout code")["with"]["persist-credentials"] is False
 
 
 def test_failing_module_fails_the_step(tmp_path):
