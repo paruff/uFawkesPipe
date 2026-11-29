@@ -33,9 +33,14 @@ jobs:
       checks: read
     name: Main CI Health
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: "job-start"
-        run: echo "job-start:$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        run: |
+          echo "job-start:$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "sha:${{ github.sha }}"
+          echo "workflow:${{ github.workflow }}"
+          echo "job:${{ github.job }}"
 
       - name: Check latest ${{ inputs.workflow-name }} run on main
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
