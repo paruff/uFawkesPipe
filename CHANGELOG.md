@@ -5,6 +5,21 @@ All notable changes to uFawkesPipe will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0](https://github.com/paruff/uFawkesPipe/compare/v3.0.0...v3.1.0) (2026-11-29)
+
+
+### Added
+
+* **ci:** add excludes and policy-only checks to reusable-manifests ([#344](https://github.com/paruff/uFawkesPipe/issues/344)) ([8329b44](https://github.com/paruff/uFawkesPipe/commit/8329b4406908b93886e73c5a4030fa95eb7190b2))
+* **ci:** render Argo CD Application sources in reusable-manifests ([#342](https://github.com/paruff/uFawkesPipe/issues/342)) ([b92144a](https://github.com/paruff/uFawkesPipe/commit/b92144af7502d77405e09b9f70bdeb68c0db9ffb))
+* **ci:** validate custom resources against caller schemas ([#343](https://github.com/paruff/uFawkesPipe/issues/343)) ([77a80b9](https://github.com/paruff/uFawkesPipe/commit/77a80b973e3b7aa51dcaf7f18a291c77b27ed0a7))
+
+
+### Fixed
+
+* **ci:** add job-start fields and the main CI guard timeout ([#339](https://github.com/paruff/uFawkesPipe/issues/339)) ([8386ce8](https://github.com/paruff/uFawkesPipe/commit/8386ce8c050fddc9a4eadcdb49186402cd6ae14e))
+* **ci:** time out the ci-tests summary job ([#341](https://github.com/paruff/uFawkesPipe/issues/341)) ([d35186c](https://github.com/paruff/uFawkesPipe/commit/d35186ce10323c1ee22d13a333d5ee07fcbc0290))
+
 ## [3.0.0](https://github.com/paruff/uFawkesPipe/compare/v2.0.1...v3.0.0) (2026-11-29)
 
 
