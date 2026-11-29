@@ -33,8 +33,13 @@ on:
         required: false
         type: string
         default: "master"
+      schema-locations:
+        description: "Extra kubeconform schema locations (URL or path templates), one per line; built-in schemas come first"
+        required: false
+        type: string
+        default: ""
       ignore-missing-schemas:
-        description: "Skip resources that have no schema (custom resources) instead of failing"
+        description: "Skip resources that have no schema in any location instead of failing"
         required: false
         type: boolean
         default: false
@@ -322,15 +327,22 @@ jobs:
         env:
           KUBERNETES_VERSION: ${{ inputs.kubernetes-version }}
           IGNORE_MISSING_SCHEMAS: ${{ inputs.ignore-missing-schemas }}
+          SCHEMA_LOCATIONS: ${{ inputs.schema-locations }}
           RENDERED: ${{ runner.temp }}/rendered
         run: |
-          args=(-strict -summary -kubernetes-version "$KUBERNETES_VERSION")
+          # The first location that has a schema wins, so core resources keep the built-in ones.
+          args=(-strict -summary -kubernetes-version "$KUBERNETES_VERSION" -schema-location default)
           if [ "$IGNORE_MISSING_SCHEMAS" = "true" ]; then
             # A mistyped version has no schemas at all, which would skip everything.
             echo '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"probe"}}' |
               kubeconform "${args[@]}" -
             args+=(-ignore-missing-schemas)
           fi
+          # Added after the probe: a caller's core schema would hide a mistyped version.
+          # Lines, not words: a template may contain spaces. `read` also trims each line.
+          while read -r location; do
+            [ -z "$location" ] || args+=(-schema-location "$location")
+          done <<< "$SCHEMA_LOCATIONS"
           kubeconform "${args[@]}" "$RENDERED"
 
       - name: Check policies (Conftest)

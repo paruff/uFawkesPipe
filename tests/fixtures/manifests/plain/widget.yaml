@@ -1,0 +1,6 @@
+apiVersion: selftest.ufawkes.dev/v1
+kind: Widget
+metadata:
+  name: plain
+spec:
+  size: 1
