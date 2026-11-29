@@ -1,0 +1,270 @@
+name: Reusable Python Service Golden Path
+
+# test -> build and push -> scan + SBOM -> sign and attest -> GitOps image bump.
+# Everything after test runs only on a push to the default branch. The caller must
+# grant every permission below, on pull requests too (GitHub checks them up front):
+#   contents: write, packages: write, id-token: write, security-events: write,
+#   pull-requests: write
+# ghcr.io only, and the image must be readable by the job that scans it without a
+# registry login (reusable-security-scanning has none).
+
+on:
+  workflow_call:
+    inputs:
+      image-name:
+        description: "ghcr.io image path, e.g. org/service"
+        required: true
+        type: string
+      working-directory:
+        description: "Service directory; also the build context"
+        required: false
+        type: string
+        default: "."
+      python-version:
+        description: "Python version"
+        required: false
+        type: string
+        default: "3.13"
+      requirements:
+        description: "Requirement files, space separated; must install pytest and pytest-cov"
+        required: false
+        type: string
+        default: "requirements.txt requirements-dev.txt"
+      ruff-version:
+        description: "ruff installed when the requirements bring none"
+        required: false
+        type: string
+        default: "0.15.12"
+      coverage-source:
+        description: "Package pytest measures"
+        required: false
+        type: string
+        default: "app"
+      test-path:
+        description: "Test directory"
+        required: false
+        type: string
+        default: "tests"
+      coverage-fail-under:
+        description: "Coverage floor; empty means no floor"
+        required: false
+        type: string
+        default: ""
+      platforms:
+        description: "Image platforms"
+        required: false
+        type: string
+        default: "linux/amd64,linux/arm64"
+      severity-threshold:
+        description: "Image scan severities that fail the run"
+        required: false
+        type: string
+        default: "CRITICAL,HIGH"
+      manifest-file:
+        description: "Manifest whose image tag to bump, from the repo root; empty skips GitOps"
+        required: false
+        type: string
+        default: ""
+      auto-merge:
+        description: "Squash-merge the GitOps pull request at once"
+        required: false
+        type: boolean
+        default: false
+    outputs:
+      image-ref:
+        description: "The built name@digest; empty when nothing was built"
+        value: ${{ jobs.build.outputs.image-ref }}
+
+permissions: {}  # deny all at workflow level; grant per job below
+
+jobs:
+  test:
+    name: Lint and test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: job-start
+        working-directory: .
+        run: |
+          echo "job-start:$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "sha:${{ github.sha }}"
+          echo "workflow:${{ github.workflow }}"
+          echo "job:${{ github.job }}"
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
+        with:
+          python-version: ${{ inputs.python-version }}
+          cache: pip
+          cache-dependency-path: ${{ inputs.working-directory }}/requirements*.txt
+
+      - name: Install dependencies
+        env:
+          REQUIREMENTS: ${{ inputs.requirements }}
+          RUFF_VERSION: ${{ inputs.ruff-version }}
+        run: |
+          args=()
+          for file in $REQUIREMENTS; do args+=(-r "$file"); done
+          pip install "${args[@]}"
+          command -v ruff || pip install "ruff==$RUFF_VERSION"
+
+      - name: Lint
+        run: |
+          ruff check .
+          ruff format --check --diff .
+
+      - name: Test
+        env:
+          COVERAGE_FAIL_UNDER: ${{ inputs.coverage-fail-under }}
+          COVERAGE_SOURCE: ${{ inputs.coverage-source }}
+          TEST_PATH: ${{ inputs.test-path }}
+        run: |
+          pytest --cov="$COVERAGE_SOURCE" --cov-report=term-missing \
+            ${COVERAGE_FAIL_UNDER:+"--cov-fail-under=$COVERAGE_FAIL_UNDER"} "$TEST_PATH"
+
+      - name: job-finish
+        if: always()
+        working-directory: .
+        run: echo "job-finish:$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+  build:
+    name: Build
+    needs: test
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/reusable-image-build.yml
+    with:
+      image-name: ${{ inputs.image-name }}
+      context: ${{ inputs.working-directory }}
+      platforms: ${{ inputs.platforms }}
+
+  scan:
+    name: Scan
+    needs: build
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/reusable-security-scanning.yml
+    with:
+      scan-type: vulnerabilities
+      image-ref: ${{ needs.build.outputs.image-ref }}
+      severity-threshold: ${{ inputs.severity-threshold }}
+      fail-on-critical: true
+      sarif-category: trivy-image-${{ inputs.image-name }}
+
+  sbom:
+    name: SBOM
+    needs: build
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/reusable-sbom.yml
+    with:
+      image-ref: ${{ needs.build.outputs.image-ref }}
+      artifact-name: sbom-${{ inputs.image-name }}
+
+  # Signs only what passed the scan.
+  sign:
+    name: Sign
+    needs: [build, scan, sbom]
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    uses: ./.github/workflows/reusable-image-sign.yml
+    with:
+      image-ref: ${{ needs.build.outputs.image-ref }}
+      sbom-artifact: ${{ needs.sbom.outputs.artifact-name }}
+
+  gitops:
+    name: GitOps bump
+    needs: [build, sign]
+    if: inputs.manifest-file != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    timeout-minutes: 5
+    steps:
+      - name: job-start
+        run: |
+          echo "job-start:$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "sha:${{ github.sha }}"
+          echo "workflow:${{ github.workflow }}"
+          echo "job:${{ github.job }}"
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Bump image tag
+        shell: bash
+        env:
+          IMAGE_NAME: ${{ inputs.image-name }}
+          MANIFEST_FILE: ${{ inputs.manifest-file }}
+          NEW_TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          image="ghcr.io/$(tr '[:upper:]' '[:lower:]' <<< "$IMAGE_NAME")"
+          grep -qE "image: *\"?$image:" "$MANIFEST_FILE" ||
+            { echo "::error::$MANIFEST_FILE has no 'image: $image:<tag>' line"; exit 1; }
+          # The label is quoted: an all-digit short SHA would otherwise be a number.
+          sed -i.bak \
+            -e "s|\(image: *\"\{0,1\}$image:\)[^\"[:space:]]*|\1$NEW_TAG|" \
+            -e "s|\(app.kubernetes.io/version:\).*|\1 \"$NEW_TAG\"|" \
+            "$MANIFEST_FILE"
+          rm "$MANIFEST_FILE.bak"
+
+      # A pull request, so branch protection still applies. The repository must allow
+      # Actions to create pull requests; one opened with the job token starts no checks.
+      - name: Open GitOps pull request
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_NAME: ${{ inputs.image-name }}
+          MANIFEST_FILE: ${{ inputs.manifest-file }}
+          NEW_TAG: ${{ needs.build.outputs.tag }}
+          BASE: ${{ github.event.repository.default_branch }}
+          AUTO_MERGE: ${{ inputs.auto-merge }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add "$MANIFEST_FILE"
+          if git diff --staged --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          service="${IMAGE_NAME##*/}"
+          branch="gitops/$service-$NEW_TAG"
+          title="chore($service): update image tag to $NEW_TAG"
+          git checkout -b "$branch"
+          git commit -m "$title"
+          # --force and the lookup let a re-run of this job finish what it started.
+          git push --force origin "$branch"
+          open=$(gh pr list --head "$branch" --state open --json number --jq '.[].number')
+          if [ -z "$open" ]; then
+            gh pr create --title "$title" --body "Automated image bump for $GITHUB_SHA." \
+              --base "$BASE" --head "$branch"
+          fi
+          [ "$AUTO_MERGE" = true ] || exit 0
+          for attempt in 1 2 3 4 5; do
+            if gh pr merge "$branch" --squash --delete-branch; then exit 0; fi
+            echo "Merge attempt $attempt/5 failed, retrying in 10s"
+            sleep 10
+          done
+          echo "::error::Could not merge the GitOps pull request"
+          exit 1
+
+      - name: job-finish
+        if: always()
+        run: echo "job-finish:$(date -u +%Y-%m-%dT%H:%M:%SZ)"

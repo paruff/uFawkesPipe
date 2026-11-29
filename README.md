@@ -191,6 +191,10 @@ jobs:
 | `reusable-security-scanning.yml` | Secret scanning, Trivy, dependency scans, SARIF upload | `scan-type`, `scan-path`, `severity-threshold`, `fail-on-critical`, `upload-sarif`, `gitleaks-config`, `image-ref`, `ignore-unfixed`, `sarif-category`, `scanners`, `skip-dirs` | — | — |
 | `reusable-terraform.yml` | Terraform `fmt -check`, per-module `init -backend=false` and `validate`, `tflint --recursive` | `root-directory`, `terraform-version`, `tflint-version`, `changed-only`, `extra-paths`, `timeout-minutes` | — | — |
 | `reusable-manifests.yml` | `kustomize build`, `helm lint` and `template`, `kubeconform` schema validation, Conftest policies | `kustomize-dirs`, `chart-dirs`, `manifest-paths`, `policy-directory`, `kubernetes-version`, `ignore-missing-schemas`, `*-version`, `timeout-minutes` | — | — |
+| `reusable-image-build.yml` | Build and push one image with Buildx | `image-name`, `registry`, `context`, `file`, `platforms`, `tags`, `timeout-minutes` | `image`, `image-ref`, `digest`, `tag` | `registry-username`, `registry-password` |
+| `reusable-sbom.yml` | Syft SBOM of an image or a source directory | `image-ref`, `scan-path`, `format`, `upload-artifact`, `artifact-name` | `artifact-name` | `registry-username`, `registry-password` |
+| `reusable-image-sign.yml` | Keyless cosign sign, SBOM attestation and verify | `image-ref`, `attest-sbom`, `sbom-artifact`, `sbom-type`, `certificate-identity-regexp`, `certificate-oidc-issuer`, `source-repository`, `cosign-version` | `image-ref` | `registry-username`, `registry-password` |
+| `reusable-python-service-golden-path.yml` | Lint, test, build, scan, SBOM, sign, GitOps image bump | `image-name`, `working-directory`, `python-version`, `requirements`, `ruff-version`, `coverage-source`, `test-path`, `coverage-fail-under`, `platforms`, `severity-threshold`, `manifest-file`, `auto-merge` | `image-ref` | — |
 | `reusable-dependency-review.yml` | Dependency review on pull requests | `fail-on-severity`, `comment-summary-in-pr`, `base-ref`, `head-ref`, `deny-licenses` | — | — |
 | `reusable-build.yml` | Build and validate (observability stack config, image pins, coverage gate) | `validate-*`, `*-image`, `fail-on-latest`, `allow-latest`, `enable-coverage-gate`, `coverage-threshold`, `python-version`, `coverage-paths` | — | — |
 | `reusable-tests.yml` | Test tiers (unit, integration, health checks) | `test-tiers`, `python-version`, `run-unit`, `unit-test-command`, `integration-test-command`, `compose-profile`, `compose-file`, `health-endpoints`, `coverage-threshold`, `coverage-paths`, `setup-command` | — | `DATABASE_URL` |
@@ -252,6 +256,52 @@ so set `ignore-missing-schemas: true` if you have them. Charts are rendered with
 With `policy-directory` set, Conftest tests the rendered manifests against every namespace in it, and
 the job fails if no `.rego` file there (`_test.rego` aside) has a `deny`, `violation` or `warn` rule. Without it, no policy check runs.
 Argo CD `Application` sources are not rendered.
+
+**Images.** The golden path composes the other three and the security scan. Test runs on every call;
+the rest only on a push to the default branch:
+
+```yaml
+jobs:
+  golden-path:
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      security-events: write
+      pull-requests: write
+    uses: paruff/uFawkesPipe/.github/workflows/reusable-python-service-golden-path.yml@<SHA> # <tag>
+    with:
+      image-name: org/nps
+      working-directory: services/nps
+      manifest-file: services/nps/k8s/deployment.yaml
+```
+
+A keyless signature names the workflow that signed, so images signed here carry uFawkesPipe's
+`reusable-image-sign.yml` as identity, whichever repository called it. Check the repository too:
+
+```bash
+cosign verify ghcr.io/org/nps@<digest> \
+  --certificate-identity-regexp '^https://github\.com/paruff/uFawkesPipe/\.github/workflows/reusable-image-sign\.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-repository org/repo
+```
+
+Moving from Fawkes' workflows:
+
+| Fawkes | Here |
+| --- | --- |
+| `image-name`, `image-tag`, `registry` | `image-ref: <registry>/<name>:<tag>` (or `@<digest>`) |
+| `sign-sbom` | `attest-sbom` |
+| `sbom-format` | `format` |
+| SBOM of the source (`dir:.`) | leave `image-ref` empty |
+| `sbom-path` output | `sbom.json` in the artifact named by the `artifact-name` output |
+| `service-name` | `image-name`, `working-directory: services/<name>`, `manifest-file` |
+| `:latest` also pushed | not pushed; add `type=raw,value=latest` to the build's `tags` if you must |
+| GitOps PR merged at once | `auto-merge: true` (golden path) |
+
+Images are signed with cosign v3, which stores signatures as OCI referrers; check that your admission
+controller reads them, or set `cosign-version`. `image-ref` must start with the registry host. The SBOM of a multi-platform image covers the
+runner's platform only.
 
 **Hook stages in the CI image.** Pass `ci-image: ghcr.io/paruff/ufawkes-ci@sha256:<digest>` to
 `reusable-preflight.yml` and its hook stages run in that container, with the same toolchain as a laptop

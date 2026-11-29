@@ -12,6 +12,11 @@ on:
       - "tests/fixtures/terraform/**"
       - ".github/workflows/reusable-manifests.yml"
       - "tests/fixtures/manifests/**"
+      - ".github/workflows/reusable-image-build.yml"
+      - ".github/workflows/reusable-sbom.yml"
+      - ".github/workflows/reusable-image-sign.yml"
+      - ".github/workflows/reusable-python-service-golden-path.yml"
+      - "tests/fixtures/python-service/**"
       - ".github/workflows/selftest-reusables.yml"
 
 permissions:
@@ -38,6 +43,32 @@ jobs:
       chart-dirs: tests/fixtures/manifests/chart
       manifest-paths: tests/fixtures/manifests/plain
       policy-directory: tests/fixtures/manifests/policy
+
+  sbom:
+    name: sbom catalogues a source directory
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/reusable-sbom.yml
+    with:
+      scan-path: tests/fixtures/python-service
+      artifact-name: selftest/sbom
+
+  # On a pull request only the test job runs: nothing is pushed or signed. The call
+  # still makes GitHub resolve every nested reusable, its inputs and permissions.
+  python-golden-path:
+    name: python golden path tests a service
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      security-events: write
+      pull-requests: write
+    uses: ./.github/workflows/reusable-python-service-golden-path.yml
+    with:
+      image-name: paruff/ufawkespipe-selftest
+      working-directory: tests/fixtures/python-service
+      coverage-fail-under: "90"
 
   security-scanning-image:
     name: security-scanning scans an image

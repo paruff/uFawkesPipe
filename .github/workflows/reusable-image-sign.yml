@@ -1,0 +1,181 @@
+name: Reusable Image Sign
+
+# Keyless cosign: sign an image digest, attest its SBOM, then verify both.
+#
+# The certificate names the workflow that signs, which is THIS file, whichever
+# repository calls it. So verification also checks the calling repository
+# (source-repository). Anyone verifying these images needs both checks.
+
+on:
+  workflow_call:
+    inputs:
+      image-ref:
+        description: "Image, starting with the registry host; a tag is resolved to its digest first"
+        required: true
+        type: string
+      attest-sbom:
+        description: "Attest an SBOM to the image"
+        required: false
+        type: boolean
+        default: true
+      sbom-artifact:
+        description: "Artifact holding sbom.json (from reusable-sbom); empty generates one"
+        required: false
+        type: string
+        default: ""
+      sbom-type:
+        description: "cosign predicate type of the SBOM: cyclonedx or spdxjson"
+        required: false
+        type: string
+        default: "cyclonedx"
+      certificate-identity-regexp:
+        description: "Signer identity the verify step requires; change it in a fork or copy"
+        required: false
+        type: string
+        default: '^https://github\.com/paruff/uFawkesPipe/\.github/workflows/reusable-image-sign\.yml@'
+      certificate-oidc-issuer:
+        description: "OIDC issuer the verify step requires"
+        required: false
+        type: string
+        default: "https://token.actions.githubusercontent.com"
+      source-repository:
+        description: "Repository whose run signed the image; empty means the caller"
+        required: false
+        type: string
+        default: ""
+      cosign-version:
+        description: "cosign release"
+        required: false
+        type: string
+        default: "v3.1.3"
+    outputs:
+      image-ref:
+        description: "The signed name@digest"
+        value: ${{ jobs.sign.outputs.image-ref }}
+    secrets:
+      registry-username:
+        description: "Registry user; defaults to the triggering actor"
+        required: false
+      registry-password:
+        description: "Registry password; ghcr.io falls back to the job token"
+        required: false
+
+permissions: {}  # deny all at workflow level; grant per job below
+
+jobs:
+  sign:
+    name: Sign, attest and verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write  # keyless signing
+    timeout-minutes: 20
+    outputs:
+      image-ref: ${{ steps.digest.outputs.image-ref }}
+    steps:
+      - name: job-start
+        run: |
+          echo "job-start:$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "sha:${{ github.sha }}"
+          echo "workflow:${{ github.workflow }}"
+          echo "job:${{ github.job }}"
+
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532  # v4.1.3
+        with:
+          cosign-release: ${{ inputs.cosign-version }}
+
+      # The job token goes to ghcr.io only, never to another registry.
+      - name: Log in to registry
+        shell: bash
+        env:
+          IMAGE_REF: ${{ inputs.image-ref }}
+          REGISTRY_USERNAME: ${{ secrets.registry-username || github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.registry-password }}
+          TOKEN: ${{ github.token }}
+        run: |
+          REGISTRY="${IMAGE_REF%%/*}"
+          if [ -z "$REGISTRY_PASSWORD" ] && [ "$REGISTRY" = ghcr.io ]; then REGISTRY_PASSWORD=$TOKEN; fi
+          if [ -n "$REGISTRY_PASSWORD" ]; then
+            echo "$REGISTRY_PASSWORD" | docker login "$REGISTRY" -u "$REGISTRY_USERNAME" --password-stdin
+          fi
+
+      # Everything below works on the digest: a tag can move between the steps.
+      - name: Resolve digest
+        id: digest
+        shell: bash
+        env:
+          IMAGE_REF: ${{ inputs.image-ref }}
+        run: |
+          name="${IMAGE_REF%@*}"
+          case "${name##*/}" in *:*) name="${name%:*}" ;; esac
+          if [[ "$IMAGE_REF" == *@* ]]; then
+            digest="${IMAGE_REF#*@}"
+          else
+            digest=$(docker buildx imagetools inspect "$IMAGE_REF" --format '{{.Manifest.Digest}}')
+          fi
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::No digest for $IMAGE_REF"; exit 1; }
+          echo "image-ref=$name@$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Sign
+        env:
+          DIGEST_REF: ${{ steps.digest.outputs.image-ref }}
+        run: cosign sign --yes "$DIGEST_REF"
+
+      - name: Download SBOM
+        if: inputs.attest-sbom && inputs.sbom-artifact != ''
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        with:
+          name: ${{ inputs.sbom-artifact }}
+
+      - name: Install Syft
+        if: inputs.attest-sbom && inputs.sbom-artifact == ''
+        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c  # v0.24.3
+
+      - name: Generate SBOM
+        if: inputs.attest-sbom && inputs.sbom-artifact == ''
+        shell: bash
+        env:
+          DIGEST_REF: ${{ steps.digest.outputs.image-ref }}
+          SBOM_TYPE: ${{ inputs.sbom-type }}
+        run: |
+          case "$SBOM_TYPE" in
+            cyclonedx) format=cyclonedx-json ;;
+            spdxjson) format=spdx-json ;;
+            *) echo "::error::Cannot generate sbom-type $SBOM_TYPE"; exit 1 ;;
+          esac
+          syft scan "registry:$DIGEST_REF" -o "$format=sbom.json"
+
+      - name: Attest SBOM
+        if: inputs.attest-sbom
+        env:
+          DIGEST_REF: ${{ steps.digest.outputs.image-ref }}
+          SBOM_TYPE: ${{ inputs.sbom-type }}
+        run: cosign attest --yes --predicate sbom.json --type "$SBOM_TYPE" "$DIGEST_REF"
+
+      - name: Verify
+        shell: bash
+        env:
+          DIGEST_REF: ${{ steps.digest.outputs.image-ref }}
+          SBOM_TYPE: ${{ inputs.sbom-type }}
+          ATTEST: ${{ inputs.attest-sbom }}
+          IDENTITY: ${{ inputs.certificate-identity-regexp }}
+          ISSUER: ${{ inputs.certificate-oidc-issuer }}
+          SOURCE_REPOSITORY: ${{ inputs.source-repository || github.repository }}
+        run: |
+          check=(--certificate-identity-regexp "$IDENTITY" --certificate-oidc-issuer "$ISSUER"
+            --certificate-github-workflow-repository "$SOURCE_REPOSITORY")
+          cosign verify "${check[@]}" "$DIGEST_REF" > /dev/null
+          if [ "$ATTEST" = true ]; then
+            cosign verify-attestation --type "$SBOM_TYPE" "${check[@]}" "$DIGEST_REF" > /dev/null
+          fi
+          {
+            echo "Signed and verified \`$DIGEST_REF\`"
+            echo '```'
+            echo "cosign verify ${check[*]@Q} $DIGEST_REF"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: job-finish
+        if: always()
+        run: echo "job-finish:$(date -u +%Y-%m-%dT%H:%M:%SZ)"
