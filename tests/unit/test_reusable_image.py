@@ -21,6 +21,7 @@ case "$tool $*" in
   "docker login"*) cat >> "$LOG.stdin" ;;
   "docker buildx imagetools inspect"*) echo "$RESOLVED" ;;
   "git diff --staged --quiet") exit 1 ;;
+  "git merge-base"*) exit "${NEWER:-1}" ;;
   "gh pr list"*) echo "$OPEN_PR" ;;
   "syft "*) echo "{}" > sbom.json ;;
 esac
@@ -178,7 +179,7 @@ def test_sign_and_attest_use_the_digest(tmp_path):
     assert result.returncode == 0, result.stderr
     assert calls == [f"cosign sign --yes {IMAGE}"]
 
-    (tmp_path / "sbom.json").write_text("{}")
+    (tmp_path / "sbom.json").write_text('{"bomFormat": "CycloneDX"}')
     result, calls = run(
         "image-sign",
         "sign",
@@ -300,7 +301,7 @@ spec:
 """
 
 
-def bump(cwd, manifest, name="Org/App"):
+def bump(cwd, manifest, name="Org/App", **env):
     (cwd / "deployment.yaml").write_text(manifest)
     return run(
         "python-service-golden-path",
@@ -310,6 +311,8 @@ def bump(cwd, manifest, name="Org/App"):
         IMAGE_NAME=name,
         MANIFEST_FILE="deployment.yaml",
         NEW_TAG="1234567",
+        GITHUB_SHA="1234567abc",
+        **env,
     )
 
 
@@ -372,3 +375,60 @@ def test_job_shape(workflow):
             assert "${{ inputs." not in s.get("run", "")
             if "uses" in s:
                 assert re.search(r"@[0-9a-f]{40}$", s["uses"]), s["uses"]
+
+
+def test_an_older_run_does_not_roll_the_manifest_back(tmp_path):
+    result, calls = bump(tmp_path, MANIFEST, NEWER="0")
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "deployment.yaml").read_text() == MANIFEST
+    assert "git merge-base --is-ancestor 1234567abc old" in calls
+    assert load("python-service-golden-path")["jobs"]["gitops"]["concurrency"]
+
+
+@pytest.mark.parametrize(
+    "sbom_type,body",
+    [("cyclonedx", '{"spdxVersion": "2.3"}'), ("spdxjson", '{"bomFormat": "x"}')],
+)
+def test_attest_rejects_an_sbom_of_another_format(tmp_path, sbom_type, body):
+    (tmp_path / "sbom.json").write_text(body)
+    result, calls = run(
+        "image-sign",
+        "sign",
+        "Attest SBOM",
+        tmp_path,
+        DIGEST_REF=IMAGE,
+        SBOM_TYPE=sbom_type,
+    )
+    assert result.returncode != 0
+    assert calls == []
+
+
+def test_golden_path_forwards_the_signing_inputs():
+    passed = load("python-service-golden-path")["jobs"]["sign"]["with"]
+    for name in (
+        "certificate-identity-regexp",
+        "certificate-oidc-issuer",
+        "cosign-version",
+    ):
+        assert passed[name] == f"${{{{ inputs.{name} }}}}"
+        golden = inputs("python-service-golden-path")[name]["default"]
+        assert golden == inputs("image-sign")[name]["default"]
+
+
+def test_no_artifact_name_without_an_upload():
+    assert step("sbom", "sbom", "Artifact name")["if"] == "inputs.upload-artifact"
+
+
+def test_qemu_image_is_pinned():
+    qemu = next(
+        s
+        for s in load("image-build")["jobs"]["build"]["steps"]
+        if "setup-qemu" in s.get("uses", "")
+    )
+    assert re.search(r"binfmt:qemu-v[\d.]+$", qemu["with"]["image"])
+
+
+def test_image_scan_honours_the_severity_threshold():
+    # trivy-action drops the severity filter for SARIF unless told otherwise.
+    scan = step("security-scanning", "security-scan", "Run Trivy image scanner")
+    assert scan["with"]["limit-severities-for-sarif"] is True
