@@ -1,0 +1,76 @@
+name: Reusable Coverage Comment
+
+# Posts the total line coverage of a coverage.xml artifact on the pull request.
+# It is separate from reusable-tests because it needs pull-requests: write, which
+# every caller of a workflow must grant even when the job that asks is skipped.
+
+on:
+  workflow_call:
+    inputs:
+      artifact-name:
+        description: "Artifact holding the Cobertura report (reusable-tests uploads unit-test-results)"
+        required: false
+        type: string
+        default: "unit-test-results"
+      coverage-file:
+        description: "Path of the report inside the artifact"
+        required: false
+        type: string
+        default: "coverage.xml"
+
+permissions: {}  # deny all at workflow level; grant per job below
+
+jobs:
+  comment:
+    name: Coverage Comment
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: job-start
+        run: echo "job-start:$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+      - name: Download the coverage report
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: coverage-report
+
+      - name: Comment coverage
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
+        env:
+          COVERAGE_FILE: coverage-report/${{ inputs.coverage-file }}
+        with:
+          script: |
+            // The report comes from the PR's own code: only a number is read from it.
+            const xml = require('fs').readFileSync(process.env.COVERAGE_FILE, 'utf8');
+            const rate = xml.match(/<coverage\b[^>]*\sline-rate="([0-9.]+)"/);
+            if (!rate) {
+              core.setFailed('No line-rate on the <coverage> element of the report');
+              return;
+            }
+            const marker = '<!-- coverage-comment -->';
+            const body = `${marker}\n**Line coverage: ${(Number(rate[1]) * 100).toFixed(1)}%**`;
+            await core.summary.addRaw(body).write();
+
+            const target = { owner: context.repo.owner, repo: context.repo.repo };
+            try {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                ...target, issue_number: context.issue.number, per_page: 100,
+              });
+              const old = comments.find((c) => (c.body || '').startsWith(marker));
+              if (old) {
+                await github.rest.issues.updateComment({ ...target, comment_id: old.id, body });
+              } else {
+                await github.rest.issues.createComment({ ...target, issue_number: context.issue.number, body });
+              }
+            } catch (err) {
+              // A fork's token is read-only. The number is still in the run summary.
+              core.warning(`Could not post the coverage comment: ${err.message}`);
+            }
+
+      - name: job-finish
+        if: always()
+        run: echo "job-finish:$(date -u +%Y-%m-%dT%H:%M:%SZ)"

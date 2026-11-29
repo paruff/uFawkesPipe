@@ -186,8 +186,8 @@ jobs:
 
 | Reusable | Does | Inputs | Outputs | Secrets |
 | --- | --- | --- | --- | --- |
-| `reusable-preflight.yml` | The repo's pre-commit hooks at the `pre-commit` and `pre-push` stages, PR size, commit format | `pr-size-limit`, `commit-format`, `emergency-bypass`, `timeout-minutes`, `skip-hooks`, `runner`, `ci-image`, `check-release-match` | `result` | — |
-| `reusable-lint.yml` | Language linters | `languages`, `auto-detect`, `fail-on-warning`, `emergency-bypass`, `timeout-minutes` | `result`, `python-detected`, `shell-detected`, `yaml-detected`, `typescript-detected`, `go-detected` | — |
+| `reusable-preflight.yml` | The repo's pre-commit hooks at the `pre-commit` and `pre-push` stages, PR size, commit format | `pr-size-limit`, `pr-size-mode`, `pre-commit-scope`, `commit-format`, `emergency-bypass`, `timeout-minutes`, `skip-hooks`, `runner`, `ci-image`, `check-release-match` | `result` | — |
+| `reusable-lint.yml` | Language linters | `languages`, `auto-detect`, `formatter`, `mypy-paths`, `pylint-paths`, `python-requirements`, `fail-on-warning`, `emergency-bypass`, `timeout-minutes` | `result`, `python-detected`, `shell-detected`, `yaml-detected`, `typescript-detected`, `go-detected` | — |
 | `reusable-security-scanning.yml` | Secret scanning, Trivy, dependency scans, SARIF upload | `scan-type`, `scan-path`, `severity-threshold`, `fail-on-critical`, `upload-sarif`, `gitleaks-config`, `image-ref`, `ignore-unfixed`, `sarif-category`, `scanners`, `skip-dirs` | — | — |
 | `reusable-terraform.yml` | Terraform `fmt -check`, per-module `init -backend=false` and `validate`, `tflint --recursive` | `root-directory`, `terraform-version`, `tflint-version`, `changed-only`, `extra-paths`, `timeout-minutes` | — | — |
 | `reusable-manifests.yml` | `kustomize build`, `helm lint` and `template`, `kubeconform` schema validation, Conftest policies | `kustomize-dirs`, `chart-dirs`, `manifest-paths`, `policy-directory`, `kubernetes-version`, `ignore-missing-schemas`, `*-version`, `timeout-minutes` | — | — |
@@ -198,11 +198,62 @@ jobs:
 | `reusable-dependency-review.yml` | Dependency review on pull requests | `fail-on-severity`, `comment-summary-in-pr`, `base-ref`, `head-ref`, `deny-licenses` | — | — |
 | `reusable-build.yml` | Build and validate (observability stack config, image pins, coverage gate) | `validate-*`, `*-image`, `fail-on-latest`, `allow-latest`, `enable-coverage-gate`, `coverage-threshold`, `python-version`, `coverage-paths` | — | — |
 | `reusable-tests.yml` | Test tiers (unit, integration, health checks) | `test-tiers`, `python-version`, `run-unit`, `unit-test-command`, `integration-test-command`, `compose-profile`, `compose-file`, `health-endpoints`, `coverage-threshold`, `coverage-paths`, `setup-command` | — | `DATABASE_URL` |
+| `reusable-coverage-comment.yml` | Comment total line coverage on the PR | `artifact-name`, `coverage-file` | — | — |
 | `reusable-rollback.yml` | Roll a deploy back | `deploy-path`, `restart-command` | — | `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KEY`, `DEPLOY_HOST_KEY` |
 | `reusable-main-ci-guard.yml` | Fails a PR while `main`'s last CI run is red | `workflow-id`, `workflow-name` | — | — |
 
 Read the `workflow_call` block of a reusable for the exact types and defaults; they are the contract.
 Every reusable's gate steps fail when their check fails (ci-pipeline spec R5).
+
+**Check names.** Every job in a `reusable-*.yml` has a plain-text name in Title Case: no emoji, `&` is allowed, and
+`a`, `an`, `and`, `of`, `or`, `the`, `to` stay lower case after the first word. GitHub shows a called
+job as `<your job name> / <reusable job name>`, and that whole string is what a required check
+matches. Upgrading renames `🛡️ Main CI Health` to `Main CI Health` and `🔄 Rollback` to `Rollback`, and
+changes the case of `Build and Push`, `Sign, Attest and Verify`, `Lint and Test`, `GitOps Bump`,
+`Required Files`, `Markdown Lint` and `Check Links`. If your branch rules require one of these, update
+the rule in the same change as the SHA bump, or the PR waits for a check that never reports.
+
+**Adopting the lint and preflight gates.** The defaults are `formatter: black`, `pr-size-mode: warn`
+and `pre-commit-scope: all`. For a `ruff format` repo that blocks large PRs and checks only changed files:
+
+```yaml
+on:
+  pull_request:
+    # labeled/unlabeled, so applying large-pr-approved re-runs the size gate
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+jobs:
+  preflight:
+    uses: paruff/uFawkesPipe/.github/workflows/reusable-preflight.yml@<SHA> # <tag>
+    with:
+      pr-size-mode: block
+      pre-commit-scope: changed
+  lint:
+    uses: paruff/uFawkesPipe/.github/workflows/reusable-lint.yml@<SHA> # <tag>
+    with:
+      formatter: ruff
+      python-requirements: requirements-dev.txt
+      mypy-paths: src
+      pylint-paths: src
+```
+
+`pre-commit-scope: changed` does not re-check untouched files when you change a hook or its
+configuration; run with `all` on a schedule if that matters. In `block` mode the `emergency-bypass`
+label skips the size gate only if you also pass `emergency-bypass: true`.
+
+`reusable-lint.yml` lints a language only when a file of that language changed. Earlier releases
+skipped every linter (the shallow checkout had no base commit), so expect findings on first upgrade.
+
+For a coverage comment, run `reusable-tests.yml` with `coverage-paths` set (and `coverage-threshold`
+not `0`, or no `coverage.xml` is written), then:
+
+```yaml
+  coverage:
+    needs: [tests]
+    if: ${{ !cancelled() }}  # comment even when the coverage threshold failed
+    permissions:
+      pull-requests: write
+    uses: paruff/uFawkesPipe/.github/workflows/reusable-coverage-comment.yml@<SHA> # <tag>
+```
 
 `reusable-security-scanning.yml`: despite its name, `fail-on-critical` (default `true`) fails a
 filesystem scan on any finding at or above `severity-threshold` (default `MEDIUM`). To fail on

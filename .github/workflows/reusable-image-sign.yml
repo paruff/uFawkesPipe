@@ -64,7 +64,7 @@ permissions: {}  # deny all at workflow level; grant per job below
 
 jobs:
   sign:
-    name: Sign, attest and verify
+    name: Sign, Attest and Verify
     runs-on: ubuntu-latest
     permissions:
       contents: read

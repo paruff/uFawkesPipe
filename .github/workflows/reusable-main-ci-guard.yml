@@ -31,7 +31,7 @@ jobs:
       contents: read
       actions: read
       checks: read
-    name: "🛡️ Main CI Health"
+    name: Main CI Health
     runs-on: ubuntu-latest
     steps:
       - name: "job-start"

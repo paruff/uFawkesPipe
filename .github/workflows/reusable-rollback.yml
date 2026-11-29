@@ -30,7 +30,7 @@ jobs:
   rollback:
     permissions:
       contents: read
-    name: "🔄 Rollback"
+    name: Rollback
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

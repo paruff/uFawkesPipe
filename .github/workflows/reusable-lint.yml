@@ -13,6 +13,26 @@ on:
         required: false
         type: boolean
         default: true
+      formatter:
+        description: "Python format check: black or ruff"
+        required: false
+        type: string
+        default: "black"
+      mypy-paths:
+        description: "Space or newline separated paths to type-check with mypy (empty = skip)"
+        required: false
+        type: string
+        default: ""
+      pylint-paths:
+        description: "Space or newline separated paths to check with pylint (empty = skip)"
+        required: false
+        type: string
+        default: ""
+      python-requirements:
+        description: "Requirements file installed before the Python checks, so mypy and pylint can resolve imports"
+        required: false
+        type: string
+        default: ""
       fail-on-warning:
         description: "Fail on warnings (not just errors)"
         required: false
@@ -84,6 +104,7 @@ jobs:
         env:
           # PR base, merge queue base, or the tip before the push
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          REQUIREMENTS: ${{ inputs.python-requirements }}
         run: |
           # New branches, force pushes and manual runs have no base: lint everything.
           all=false
@@ -104,7 +125,11 @@ jobs:
           }
           # Configuration and requirements can break a check as much as code can.
           python='\.pyi?$|(^|/)(pyproject\.toml|setup\.cfg|\.?mypy\.ini|\.?pylintrc|\.?ruff\.toml|requirements[^/]*\.txt)$'
-          detect python "$python"
+          if [[ -n "$REQUIREMENTS" ]] && grep -qxF "${REQUIREMENTS#./}" <<< "$changed"; then
+            echo "python=true" >> "$GITHUB_OUTPUT"
+          else
+            detect python "$python"
+          fi
           detect shell '\.(sh|bash)$'
           detect yaml '\.(yaml|yml)$'
           detect typescript '\.(ts|tsx|js|jsx)$'
@@ -143,14 +168,47 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install tools
-        run: pip install ruff black
+      - name: Install project requirements
+        if: inputs.python-requirements != ''
+        env:
+          REQUIREMENTS: ${{ inputs.python-requirements }}
+        run: pip install -r "$REQUIREMENTS"
+
+      - name: Install ruff
+        run: pip install ruff
 
       - name: Ruff check
         run: ruff check .
 
-      - name: Black format check
-        run: black --check --diff .
+      - name: Format check
+        env:
+          FORMATTER: ${{ inputs.formatter }}
+        run: |
+          case "$FORMATTER" in
+            black) pip install black && black --check --diff . ;;
+            ruff) ruff format --check --diff . ;;
+            *) echo "::error::formatter must be black or ruff, got '${FORMATTER}'"; exit 1 ;;
+          esac
+
+      - name: Mypy
+        if: inputs.mypy-paths != ''
+        env:
+          TARGETS: ${{ inputs.mypy-paths }}
+        run: |
+          pip install mypy
+          set -f
+          # shellcheck disable=SC2086 # split into one argument per path
+          mypy $TARGETS
+
+      - name: Pylint
+        if: inputs.pylint-paths != ''
+        env:
+          TARGETS: ${{ inputs.pylint-paths }}
+        run: |
+          pip install pylint
+          set -f
+          # shellcheck disable=SC2086 # split into one argument per path
+          pylint $TARGETS
 
       - name: job-finish
         if: always()
