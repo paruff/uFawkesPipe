@@ -307,6 +307,21 @@ def test_excluding_everything_fails(tmp_path, env):
     assert "::error::" in result.stdout
 
 
+@pytest.mark.parametrize("kind", ["KUSTOMIZE_DIRS", "CHART_DIRS"])
+def test_excluding_a_whole_directory_list_fails_beside_other_inputs(tmp_path, kind):
+    result, _ = run(
+        "Render manifests",
+        tmp_path,
+        files=["m/a.yaml"],
+        dirs=["k/a"],
+        MANIFEST_PATHS="m",
+        EXCLUDE_PATHS="k",
+        **{kind: "k/*"},
+    )
+    assert result.returncode != 0
+    assert "::error::" in result.stdout
+
+
 def listed(cwd, kind):
     return sorted((cwd / f"rendered.{kind}").read_text().splitlines())
 
