@@ -1,0 +1,42 @@
+# Fixture for the reusable-manifests.yml self-test: an HTTP chart, an OCI chart and an in-repo path.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: http-chart
+spec:
+  destination:
+    namespace: selftest
+  source:
+    repoURL: https://stefanprodan.github.io/podinfo
+    chart: podinfo
+    targetRevision: 6.9.0
+    helm:
+      values: |
+        replicaCount: 2
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: oci-chart
+spec:
+  destination:
+    namespace: selftest
+  source:
+    repoURL: ghcr.io/stefanprodan/charts
+    chart: podinfo
+    targetRevision: 6.9.0
+    helm:
+      valuesObject:
+        replicaCount: 2
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: in-repo
+spec:
+  destination:
+    namespace: selftest
+  source:
+    repoURL: https://github.com/paruff/uFawkesPipe.git
+    targetRevision: main
+    path: tests/fixtures/manifests/kustomize

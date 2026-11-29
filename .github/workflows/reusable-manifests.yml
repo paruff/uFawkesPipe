@@ -18,6 +18,11 @@ on:
         required: false
         type: string
         default: ""
+      application-paths:
+        description: "Files or directories holding Argo CD Applications to render, space or newline separated; globs allowed"
+        required: false
+        type: string
+        default: ""
       policy-directory:
         description: "Directory of Conftest (Rego v1) policies; empty skips the policy check"
         required: false
@@ -120,6 +125,8 @@ jobs:
           KUSTOMIZE_DIRS: ${{ inputs.kustomize-dirs }}
           CHART_DIRS: ${{ inputs.chart-dirs }}
           MANIFEST_PATHS: ${{ inputs.manifest-paths }}
+          APPLICATION_PATHS: ${{ inputs.application-paths }}
+          REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
           KUBERNETES_VERSION: ${{ inputs.kubernetes-version }}
           RENDERED: ${{ runner.temp }}/rendered
         run: |
@@ -129,9 +136,118 @@ jobs:
             n=$((n + 1))
             out="$RENDERED/$n-${1//\//_}"
           }
+          fail() { echo "::error::$1"; exit 1; }
           require_manifest() {
-            grep -q '^kind:' "$out" || { echo "::error::$1 rendered no manifest"; exit 1; }
+            grep -qE '^kind:|"kind"[[:space:]]*:' "$out" || fail "$1 rendered no manifest"
           }
+          manifest_files() {  # directory or file, then any extra find options
+            local path="$1"
+            shift
+            # -L: a symlinked manifest is checked too.
+            find -L "$path" "$@" -type f \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' \) | sort
+          }
+          kube_version=()
+          [ "$KUBERNETES_VERSION" = master ] || kube_version=(--kube-version "$KUBERNETES_VERSION")
+          helm_dependencies() {  # chart directory
+            local repo=0 urls url
+            # `helm dependency build` needs the chart repositories added first.
+            [ -f "$1/Chart.yaml" ] && grep -q '^dependencies:' "$1/Chart.yaml" || return 0
+            urls=$(yq -r '.dependencies[].repository // ""' "$1/Chart.yaml")
+            for url in $urls; do
+              case "$url" in
+                http*) repo=$((repo + 1)); helm repo add --force-update "dep-$n-$repo" "$url" ;;
+              esac
+            done
+            helm dependency build "$1"
+          }
+
+          # Argo CD names one repository in several ways: compare host/owner/name.
+          repo_id() {
+            echo "$1" | tr '[:upper:]' '[:lower:]' |
+              sed -E 's#^[a-z+]+://##; s#^[^/@]*@##; s#:#/#; s#/$##; s#\.git$##'
+          }
+          field() { yq -p=json -r "$1 // \"\"" <<< "$source"; }
+          # Writes $source of the Application $app to $out, as Argo CD would render it.
+          # A setting that is not applied here would check something never deployed, so it fails.
+          render_source() {  # label
+            local unknown url chart revision path release values ref dir recurse include exclude files file rel
+            local options depth=()
+            [ "$source" != null ] || fail "$1 has no source"
+            unknown=$(yq -p=json -r '[
+              (keys - ["repoURL", "chart", "targetRevision", "path", "helm", "directory", "ref", "name"])[],
+              ((.helm // {} | keys) - ["releaseName", "values", "valuesObject", "skipCrds"])[] | "helm." + .,
+              ((.directory // {} | keys) - ["recurse", "include", "exclude"])[] | "directory." + .
+              ] | join(" ")' <<< "$source")
+            [ -z "$unknown" ] || fail "$1 uses unsupported source settings: $unknown"
+            url=$(field .repoURL)
+            chart=$(field .chart)
+            revision=$(field .targetRevision)
+            path=$(field .path)
+            release=$(field .helm.releaseName)
+            release=${release:-$app}
+            values=$(mktemp)
+            # valuesObject wins over values, as in Argo CD.
+            if [ -n "$(field .helm.valuesObject)" ]; then
+              yq -p=json -o=yaml '.helm.valuesObject' <<< "$source" > "$values"
+            else
+              field .helm.values > "$values"
+            fi
+            options=(--namespace "$namespace" --values "$values" "${kube_version[@]}")
+            [ "$(field .helm.skipCrds)" = true ] || options+=(--include-crds)
+
+            if [ -n "$chart" ]; then
+              [ -n "$revision" ] || fail "$1 names chart $chart without a targetRevision"
+              case "$url" in
+                http://* | https://*)
+                  helm template "$release" "$chart" --repo "$url" --version "$revision" "${options[@]}" > "$out"
+                  ;;
+                *)
+                  ref="${url#oci://}"
+                  ref="oci://${ref%/}"
+                  # With the scheme, repoURL may already be the whole chart reference.
+                  [[ "$url" == oci://* && "$ref" == */"$chart" ]] || ref="$ref/$chart"
+                  helm template "$release" "$ref" --version "$revision" "${options[@]}" > "$out"
+                  ;;
+              esac
+              return
+            fi
+
+            [ -n "$path" ] || fail "$1 has neither chart nor path"
+            [ "$(repo_id "$url")" = "$(repo_id "$REPOSITORY")" ] ||
+              fail "$1: path $path is in $url, not in this repository"
+            # The checkout is rendered, whatever targetRevision says.
+            case "/$path/" in */../*) fail "$1: path $path leaves the repository" ;; esac
+            dir="${path#/}"
+            dir="${dir%/}"
+            dir="${dir:-.}"
+            [ -d "$dir" ] || fail "$1: path $path does not exist"
+            if [ -f "$dir/Chart.yaml" ]; then
+              helm_dependencies "$dir"
+              helm template "$release" "$dir" "${options[@]}" > "$out"
+            elif [ -f "$dir/kustomization.yaml" ] || [ -f "$dir/kustomization.yml" ] || [ -f "$dir/Kustomization" ]; then
+              kustomize build "$dir" > "$out"
+            else
+              recurse=$(field .directory.recurse)
+              include=$(field .directory.include)
+              exclude=$(field .directory.exclude)
+              case "$include$exclude" in *\{*) fail "$1: {a,b} patterns are not supported" ;; esac
+              [ "$recurse" = true ] || depth=(-maxdepth 1)
+              [ -z "$(find -L "$dir" "${depth[@]}" -name '*.jsonnet')" ] || fail "$1: jsonnet is not supported"
+              files=$(manifest_files "$dir" "${depth[@]}")
+              while IFS= read -r file; do
+                [ -n "$file" ] || continue
+                rel="${file#"$dir"/}"
+                # Unquoted on purpose: these are patterns.
+                # shellcheck disable=SC2053
+                [[ -z "$include" || "$rel" == $include ]] || continue
+                # shellcheck disable=SC2053
+                [[ -n "$exclude" && "$rel" == $exclude ]] && continue
+                cat "$file"
+                printf '\n---\n'
+              done <<< "$files" > "$out"
+            fi
+          }
+
           # Unquoted on purpose: split the list and expand its globs.
           for dir in $KUSTOMIZE_DIRS; do
             echo "=== kustomize $dir ==="
@@ -139,32 +255,17 @@ jobs:
             kustomize build "$dir" > "$out"
             require_manifest "$dir"
           done
-          if [ -n "${CHART_DIRS//[[:space:]]/}" ]; then
-            kube_version=()
-            [ "$KUBERNETES_VERSION" = master ] || kube_version=(--kube-version "$KUBERNETES_VERSION")
-            for dir in $CHART_DIRS; do
-              echo "=== helm $dir ==="
-              # `helm dependency build` needs the chart repositories added first.
-              if [ -f "$dir/Chart.yaml" ] && grep -q '^dependencies:' "$dir/Chart.yaml"; then
-                repo=0
-                urls=$(yq -r '.dependencies[].repository // ""' "$dir/Chart.yaml")
-                for url in $urls; do
-                  case "$url" in
-                    http*) repo=$((repo + 1)); helm repo add --force-update "dep-$n-$repo" "$url" ;;
-                  esac
-                done
-                helm dependency build "$dir"
-              fi
-              helm lint "$dir"
-              next "$dir.yaml"
-              helm template release-name "$dir" --include-crds "${kube_version[@]}" > "$out"
-              require_manifest "$dir"
-            done
-          fi
+          for dir in $CHART_DIRS; do
+            echo "=== helm $dir ==="
+            helm_dependencies "$dir"
+            helm lint "$dir"
+            next "$dir.yaml"
+            helm template release-name "$dir" --include-crds "${kube_version[@]}" > "$out"
+            require_manifest "$dir"
+          done
           for path in $MANIFEST_PATHS; do
             [ -e "$path" ] || { echo "::error::$path does not exist"; exit 1; }
-            # -L: a symlinked manifest is checked too.
-            files=$(find -L "$path" -type f \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' \) | sort)
+            files=$(manifest_files "$path")
             found=0
             while IFS= read -r file; do
               [ -n "$file" ] || continue
@@ -174,9 +275,34 @@ jobs:
             done <<< "$files"
             [ "$found" -eq 1 ] || { echo "::error::$path holds no manifest"; exit 1; }
           done
+          application='(^kind:|"kind"[[:space:]]*:)[[:space:]]*["'\'']?Application["'\'']?[[:space:],}]*(#.*)?$'
+          for path in $APPLICATION_PATHS; do
+            [ -e "$path" ] || fail "$path does not exist"
+            files=$(manifest_files "$path")
+            found=0
+            while IFS= read -r file; do
+              # Only files naming an Application are parsed: others may be Helm templates.
+              [ -n "$file" ] && grep -qE "$application" "$file" || continue
+              documents=$(yq -o=json -I=0 \
+                'select(.kind == "Application" and .apiVersion == "argoproj.io/v1alpha1")' "$file")
+              while IFS= read -r document; do
+                [ -n "$document" ] || continue
+                found=1
+                app=$(yq -p=json -r '.metadata.name' <<< "$document")
+                namespace=$(yq -p=json -r '.spec.destination.namespace // "default"' <<< "$document")
+                sources=$(yq -p=json -o=json -I=0 '(.spec.sources // [.spec.source])[]' <<< "$document")
+                while IFS= read -r source; do
+                  echo "=== application $app ($file) ==="
+                  next "$file.yaml"
+                  render_source "$file: application $app"
+                  require_manifest "$file: application $app"
+                done <<< "$sources"
+              done <<< "$documents"
+            done <<< "$files"
+            [ "$found" -eq 1 ] || fail "$path holds no Argo CD Application"
+          done
           if [ "$n" -eq 0 ]; then
-            echo "::error::Nothing to check: set kustomize-dirs, chart-dirs or manifest-paths"
-            exit 1
+            fail "Nothing to check: set kustomize-dirs, chart-dirs, manifest-paths or application-paths"
           fi
 
       - name: Validate schemas (kubeconform)
