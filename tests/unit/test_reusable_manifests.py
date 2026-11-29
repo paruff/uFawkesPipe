@@ -202,12 +202,10 @@ def test_caller_schema_locations_are_searched_after_the_built_in_ones(tmp_path):
         SCHEMA_LOCATIONS=f"  {template}\n\nschemas/*.json  \n",
     )
     assert result.returncode == 0, result.stderr
-    expected = (
-        f"-schema-location default -schema-location {template}"
-        " -schema-location schemas/*.json"
-    )
+    expected = f"-schema-location {template} -schema-location schemas/*.json"
     probe, call = calls
     assert expected in call
+    assert call.index("-schema-location default") < call.index(expected)
     # A caller's copy of a core schema must not let a mistyped version pass the probe.
     assert "-schema-location default" in probe
     assert "schemas" not in probe

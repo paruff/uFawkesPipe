@@ -320,7 +320,7 @@ The built-in schemas are searched first, then yours in order. The files are JSON
 YAML (kubeconform's `openapi2jsonschema.py` converts one), and `-strict` does not add
 `additionalProperties: false` to them, so unknown fields pass unless the schema forbids them. Keep
 local schemas out of `manifest-paths`. A resource with no schema in any location fails the job;
-`ignore-missing-schemas: true` skips it instead, and then a mistyped location skips silently too.
+`ignore-missing-schemas: true` skips it instead, and then a mistyped path or URL skips silently too.
 
 With `policy-directory` set, Conftest tests the rendered manifests against every namespace in it, and
 the job fails if no `.rego` file there (`_test.rego` aside) has a `deny`, `violation` or `warn` rule. Without it, no policy check runs.
