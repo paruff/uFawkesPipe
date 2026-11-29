@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -12,9 +13,15 @@ WORKFLOW = (
     Path(__file__).parents[2] / ".github" / "workflows" / "reusable-manifests.yml"
 )
 
-# Each stub logs its call. kustomize and helm print a manifest unless the target is
-# named "empty", and fail when it is named "broken" or does not exist.
+# Each stub logs its call, and the content of a --values file. kustomize and helm print a
+# manifest unless the target is named "empty", and fail when it is named "broken" or is a
+# local directory that does not exist.
 STUB = """#!/bin/sh
+prev=""
+for arg in "$@"; do
+  [ "$prev" != --values ] || sed -n 's/^..*/values: &/p' "$arg" >> "$LOG"
+  prev=$arg
+done
 echo "$(basename "$0") $*" >> "$LOG"
 case "$*" in *broken*) exit 1 ;; esac
 case "$(basename "$0") $1" in
@@ -22,7 +29,7 @@ case "$(basename "$0") $1" in
   "helm template") dir=$3 ;;
   *) exit 0 ;;
 esac
-[ -d "$dir" ] || exit 1
+case "$*" in *--repo*|*oci://*) ;; *) [ -d "$dir" ] || exit 1 ;; esac
 case "$dir" in *empty*) ;; *) echo "kind: ConfigMap" ;; esac
 """
 
@@ -53,6 +60,8 @@ def run(name, cwd, files=(), dirs=(), **env):
         "KUSTOMIZE_DIRS": "",
         "CHART_DIRS": "",
         "MANIFEST_PATHS": "",
+        "APPLICATION_PATHS": "",
+        "REPOSITORY": "https://github.com/acme/platform",
         "KUBERNETES_VERSION": "master",
         "IGNORE_MISSING_SCHEMAS": "false",
         "RENDERED": str(cwd / "rendered"),
@@ -219,6 +228,172 @@ def test_policy_directory_without_policies_fails(tmp_path, name, body):
     assert result.returncode != 0
     assert "No policies" in result.stdout
     assert calls == []
+
+
+# GitHub's runners ship yq; the Woodpecker unit-test image does not.
+needs_yq = pytest.mark.skipif(shutil.which("yq") is None, reason="needs yq")
+
+IN_REPO = "https://github.com/Acme/platform.git"
+
+
+def application(cwd, *sources, name="apps/web-application.yaml", multi=False):
+    spec = {"destination": {"namespace": "web-ns"}}
+    if multi:
+        spec["sources"] = list(sources)
+    elif sources:
+        spec["source"] = sources[0]
+    doc = {
+        "apiVersion": "argoproj.io/v1alpha1",
+        "kind": "Application",
+        "metadata": {"name": "web"},
+        "spec": spec,
+    }
+    file = cwd / name
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(yaml.safe_dump(doc))
+
+
+def render_apps(cwd, paths="apps", **kwargs):
+    result, calls = run("Render manifests", cwd, APPLICATION_PATHS=paths, **kwargs)
+    # The values file is a temporary one; its name says nothing.
+    return result, [re.sub(r"--values \S+", "--values F", c) for c in calls]
+
+
+def chart(**extra):
+    return {
+        "repoURL": "https://charts.test",
+        "chart": "api",
+        "targetRevision": "1.2.3",
+        **extra,
+    }
+
+
+@needs_yq
+def test_templates_a_remote_chart_with_values(tmp_path):
+    application(tmp_path, chart(helm={"values": "replicas: 2\n"}))
+    result, calls = render_apps(tmp_path, KUBERNETES_VERSION="1.34.0")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == [
+        "values: replicas: 2",
+        (
+            "helm template web api --repo https://charts.test --version 1.2.3"
+            " --namespace web-ns --values F --kube-version 1.34.0 --include-crds"
+        ),
+    ]
+    assert len(rendered(tmp_path)) == 1
+
+
+@needs_yq
+@pytest.mark.parametrize(
+    "repo,ref",
+    [
+        ("registry.test/charts", "oci://registry.test/charts/api"),
+        ("registry.test/api", "oci://registry.test/api/api"),
+        ("oci://registry.test/charts", "oci://registry.test/charts/api"),
+        # With the scheme, repoURL may already be the whole chart reference.
+        ("oci://registry.test/charts/api", "oci://registry.test/charts/api"),
+    ],
+)
+def test_templates_an_oci_chart(tmp_path, repo, ref):
+    helm = {"releaseName": "rel", "valuesObject": {"a": {"b": 1}}, "skipCrds": True}
+    application(tmp_path, chart(repoURL=repo, helm=helm))
+    result, calls = render_apps(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == [
+        "values: a:",
+        "values:   b: 1",
+        f"helm template rel {ref} --version 1.2.3 --namespace web-ns --values F",
+    ]
+
+
+@needs_yq
+def test_renders_in_repo_kustomize_and_chart_paths_of_every_source(tmp_path):
+    for file in ("k/kustomization.yaml", "c/Chart.yaml"):
+        (tmp_path / file).parent.mkdir()
+        (tmp_path / file).write_text("name: x\n")
+    application(
+        tmp_path,
+        {"repoURL": IN_REPO, "path": "k"},
+        {"repoURL": "git@github.com:acme/platform.git", "path": "c"},
+        multi=True,
+    )
+    result, calls = render_apps(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == [
+        "kustomize build k",
+        "helm template web c --namespace web-ns --values F --include-crds",
+    ]
+    assert len(rendered(tmp_path)) == 2
+
+
+@needs_yq
+@pytest.mark.parametrize(
+    "directory,names",
+    [
+        ({}, {"a", "b"}),
+        ({"recurse": True}, {"a", "b", "c"}),
+        ({"recurse": True, "include": "*a.yaml"}, {"a"}),
+        ({"recurse": True, "exclude": "sub/*"}, {"a", "b"}),
+    ],
+)
+def test_renders_an_in_repo_plain_directory(tmp_path, directory, names):
+    for name, file in {"a": "d/a.yaml", "b": "d/b.yml", "c": "d/sub/c.yaml"}.items():
+        (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / file).write_text(f"kind: ConfigMap\nname: {name}")
+    application(tmp_path, {"repoURL": IN_REPO, "path": "d", "directory": directory})
+    result, _ = render_apps(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    (out,) = (tmp_path / "rendered").iterdir()
+    docs = list(yaml.safe_load_all(out.read_text()))
+    assert {d["name"] for d in docs if d} == names
+
+
+@needs_yq
+def test_renders_only_the_applications_under_a_path(tmp_path):
+    application(tmp_path, chart())
+    (tmp_path / "apps" / "set.yaml").write_text("kind: ApplicationSet\n")
+    (tmp_path / "apps" / "template.yaml").write_text("{{ not yaml\n")
+    result, calls = render_apps(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert len([c for c in calls if c.startswith("helm template")]) == 1
+
+
+@needs_yq
+@pytest.mark.parametrize(
+    "source",
+    [
+        None,  # no source at all
+        chart(chart="broken"),
+        chart(chart="empty"),
+        chart(targetRevision=""),
+        chart(helm={"parameters": [{"name": "a", "value": "b"}]}),
+        chart(helm={"valueFiles": ["prod.yaml"]}),
+        {"repoURL": IN_REPO},  # neither chart nor path
+        {"repoURL": IN_REPO, "path": "missing"},
+        {"repoURL": IN_REPO, "path": "d/../d"},
+        {"repoURL": "https://github.com/acme/other", "path": "d"},
+        {"repoURL": IN_REPO, "path": "d", "kustomize": {"namePrefix": "x-"}},
+        {"repoURL": IN_REPO, "path": "d", "directory": {"jsonnet": {}}},
+        {"repoURL": IN_REPO, "path": "d", "directory": {"include": "{a,b}.yaml"}},
+        {"repoURL": IN_REPO, "path": "d", "directory": {"include": "none.yaml"}},
+        {"repoURL": IN_REPO, "path": "jsonnet"},
+    ],
+)
+def test_an_application_that_cannot_be_rendered_fails(tmp_path, source):
+    application(tmp_path, *([source] if source else []))
+    result, _ = render_apps(
+        tmp_path, files=["d/a.yaml", "jsonnet/a.yaml", "jsonnet/b.jsonnet"]
+    )
+    assert result.returncode != 0
+    assert "::error::" in result.stdout or "broken" in str(source)
+
+
+@needs_yq
+@pytest.mark.parametrize("paths", ["missing", "apps"])
+def test_application_path_without_an_application_fails(tmp_path, paths):
+    result, _ = render_apps(tmp_path, paths=paths, files=["apps/a.yaml"])
+    assert result.returncode != 0
+    assert "::error::" in result.stdout
 
 
 def test_job_shape():
