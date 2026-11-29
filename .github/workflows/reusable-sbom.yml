@@ -1,0 +1,122 @@
+name: Reusable SBOM
+
+# Syft SBOM of a pushed image, or of the checked-out source when image-ref is empty.
+
+on:
+  workflow_call:
+    inputs:
+      image-ref:
+        description: "Image to scan, starting with the registry host; empty scans scan-path"
+        required: false
+        type: string
+        default: ""
+      scan-path:
+        description: "Directory to scan when image-ref is empty"
+        required: false
+        type: string
+        default: "."
+      format:
+        description: "Syft output format: cyclonedx-json, spdx-json or syft-json"
+        required: false
+        type: string
+        default: "cyclonedx-json"
+      upload-artifact:
+        description: "Upload the SBOM (file sbom.json) as an artifact"
+        required: false
+        type: boolean
+        default: true
+      artifact-name:
+        description: "Artifact name, unique within the run; / becomes -"
+        required: false
+        type: string
+        default: "sbom"
+    outputs:
+      artifact-name:
+        description: "Name of the uploaded artifact"
+        value: ${{ jobs.sbom.outputs.artifact-name }}
+    secrets:
+      registry-username:
+        description: "Registry user; defaults to the triggering actor"
+        required: false
+      registry-password:
+        description: "Registry password; ghcr.io falls back to the job token"
+        required: false
+
+permissions: {}  # deny all at workflow level; grant per job below
+
+jobs:
+  sbom:
+    name: Generate SBOM
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 20
+    outputs:
+      artifact-name: ${{ steps.name.outputs.name }}
+    steps:
+      - name: job-start
+        run: |
+          echo "job-start:$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "sha:${{ github.sha }}"
+          echo "workflow:${{ github.workflow }}"
+          echo "job:${{ github.job }}"
+
+      - name: Checkout code
+        if: inputs.image-ref == ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The job token goes to ghcr.io only, never to another registry.
+      - name: Log in to registry
+        if: inputs.image-ref != ''
+        shell: bash
+        env:
+          IMAGE_REF: ${{ inputs.image-ref }}
+          REGISTRY_USERNAME: ${{ secrets.registry-username || github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.registry-password }}
+          TOKEN: ${{ github.token }}
+        run: |
+          REGISTRY="${IMAGE_REF%%/*}"
+          if [ -z "$REGISTRY_PASSWORD" ] && [ "$REGISTRY" = ghcr.io ]; then REGISTRY_PASSWORD=$TOKEN; fi
+          if [ -n "$REGISTRY_PASSWORD" ]; then
+            echo "$REGISTRY_PASSWORD" | docker login "$REGISTRY" -u "$REGISTRY_USERNAME" --password-stdin
+          fi
+
+      - name: Install Syft
+        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c  # v0.24.3
+
+      # A multi-platform image is catalogued for the runner's platform only.
+      - name: Generate SBOM
+        shell: bash
+        env:
+          IMAGE_REF: ${{ inputs.image-ref }}
+          SCAN_PATH: ${{ inputs.scan-path }}
+          FORMAT: ${{ inputs.format }}
+        run: |
+          source="dir:$SCAN_PATH"
+          [ -z "$IMAGE_REF" ] || source="registry:$IMAGE_REF"
+          syft scan "$source" -o "$FORMAT=sbom.json"
+          [ -s sbom.json ] || { echo "::error::Syft wrote an empty SBOM"; exit 1; }
+
+      - name: Artifact name
+        id: name
+        if: inputs.upload-artifact
+        shell: bash
+        env:
+          ARTIFACT_NAME: ${{ inputs.artifact-name }}
+        run: echo "name=${ARTIFACT_NAME//\//-}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload SBOM
+        if: inputs.upload-artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: ${{ steps.name.outputs.name }}
+          path: sbom.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: job-finish
+        if: always()
+        run: echo "job-finish:$(date -u +%Y-%m-%dT%H:%M:%SZ)"

@@ -98,6 +98,8 @@ class TestWorkflowValidation:
             # reusable-terraform.yml: the tools' own setup actions.
             "hashicorp/",
             "terraform-linters/",
+            # reusable-sbom.yml and reusable-image-sign.yml: Syft's installer.
+            "anchore/",
         ]
         for f in workflow_files:
             with open(f) as fh:

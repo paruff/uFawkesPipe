@@ -1,0 +1,149 @@
+name: Reusable Image Build
+
+# Builds one image and pushes it. Pass the `image-ref` output (name@digest) to
+# whatever scans, signs or deploys it.
+
+on:
+  workflow_call:
+    inputs:
+      image-name:
+        description: "Image path without the registry, e.g. org/service"
+        required: true
+        type: string
+      registry:
+        description: "Registry host"
+        required: false
+        type: string
+        default: "ghcr.io"
+      context:
+        description: "Build context directory"
+        required: false
+        type: string
+        default: "."
+      file:
+        description: "Dockerfile path; empty means <context>/Dockerfile"
+        required: false
+        type: string
+        default: ""
+      platforms:
+        description: "Platforms, comma-separated"
+        required: false
+        type: string
+        default: "linux/amd64"
+      tags:
+        description: "docker/metadata-action tag rules, one per line; the default is the short commit SHA"
+        required: false
+        type: string
+        default: "type=sha,prefix="
+      timeout-minutes:
+        description: "Job timeout in minutes"
+        required: false
+        type: number
+        default: 30
+    outputs:
+      image:
+        description: "registry/name, lowercase"
+        value: ${{ jobs.build.outputs.image }}
+      image-ref:
+        description: "registry/name@sha256:..."
+        value: ${{ jobs.build.outputs.image-ref }}
+      digest:
+        description: "Pushed digest"
+        value: ${{ jobs.build.outputs.digest }}
+      tag:
+        description: "The highest-priority tag from `tags`"
+        value: ${{ jobs.build.outputs.tag }}
+    secrets:
+      registry-username:
+        description: "Registry user; defaults to the triggering actor"
+        required: false
+      registry-password:
+        description: "Registry password; ghcr.io falls back to the job token"
+        required: false
+
+permissions: {}  # deny all at workflow level; grant per job below
+
+jobs:
+  build:
+    name: Build and push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      image: ${{ steps.ref.outputs.image }}
+      image-ref: ${{ steps.ref.outputs.image-ref }}
+      digest: ${{ steps.push.outputs.digest }}
+      tag: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: job-start
+        run: |
+          echo "job-start:$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "sha:${{ github.sha }}"
+          echo "workflow:${{ github.workflow }}"
+          echo "job:${{ github.job }}"
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The job token goes to ghcr.io only, never to another registry.
+      - name: Log in to registry
+        shell: bash
+        env:
+          REGISTRY: ${{ inputs.registry }}
+          REGISTRY_USERNAME: ${{ secrets.registry-username || github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.registry-password }}
+          TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$REGISTRY_PASSWORD" ] && [ "$REGISTRY" = ghcr.io ]; then REGISTRY_PASSWORD=$TOKEN; fi
+          if [ -n "$REGISTRY_PASSWORD" ]; then
+            echo "$REGISTRY_PASSWORD" | docker login "$REGISTRY" -u "$REGISTRY_USERNAME" --password-stdin
+          fi
+
+      - name: Tags
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
+        with:
+          images: ${{ inputs.registry }}/${{ inputs.image-name }}
+          tags: ${{ inputs.tags }}
+          flavor: latest=false
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+        with:
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.file }}
+          platforms: ${{ inputs.platforms }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ inputs.image-name }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.image-name }}
+
+      - name: Image reference
+        id: ref
+        shell: bash
+        env:
+          REGISTRY: ${{ inputs.registry }}
+          IMAGE_NAME: ${{ inputs.image-name }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          image="$REGISTRY/$(tr '[:upper:]' '[:lower:]' <<< "$IMAGE_NAME")"
+          {
+            echo "image=$image"
+            echo "image-ref=$image@$DIGEST"
+          } >> "$GITHUB_OUTPUT"
+          echo "Pushed \`$image@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: job-finish
+        if: always()
+        run: echo "job-finish:$(date -u +%Y-%m-%dT%H:%M:%SZ)"
