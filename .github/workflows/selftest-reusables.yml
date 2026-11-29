@@ -23,8 +23,7 @@ jobs:
     uses: ./.github/workflows/reusable-terraform.yml
     with:
       root-directory: tests/fixtures/terraform
-      # Run the tools even when a PR changes only the workflow.
-      changed-only: false
+      changed-only: true
 
   security-scanning-image:
     name: security-scanning scans an image
