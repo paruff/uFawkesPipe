@@ -90,6 +90,7 @@ jobs:
       manifest-paths: tests/fixtures/manifests/plain
       application-paths: tests/fixtures/manifests/applications
       policy-directory: tests/fixtures/manifests/policy
+      schema-locations: tests/fixtures/manifests/schemas/{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json
 
   sbom:
     name: sbom catalogues a source directory

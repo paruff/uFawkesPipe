@@ -190,7 +190,7 @@ jobs:
 | `reusable-lint.yml` | Language linters | `languages`, `auto-detect`, `formatter`, `mypy-paths`, `pylint-paths`, `python-requirements`, `fail-on-warning`, `emergency-bypass`, `timeout-minutes` | `result`, `python-detected`, `shell-detected`, `yaml-detected`, `typescript-detected`, `go-detected` | — |
 | `reusable-security-scanning.yml` | Secret scanning, Trivy, dependency scans, SARIF upload | `scan-type`, `scan-path`, `severity-threshold`, `fail-on-critical`, `upload-sarif`, `gitleaks-config`, `image-ref`, `ignore-unfixed`, `sarif-category`, `scanners`, `skip-dirs` | — | — |
 | `reusable-terraform.yml` | Terraform `fmt -check`, per-module `init -backend=false` and `validate`, `tflint --recursive` | `root-directory`, `terraform-version`, `tflint-version`, `changed-only`, `extra-paths`, `timeout-minutes` | — | — |
-| `reusable-manifests.yml` | `kustomize build`, `helm lint` and `template`, Argo CD `Application` sources, `kubeconform` schema validation, Conftest policies | `kustomize-dirs`, `chart-dirs`, `manifest-paths`, `application-paths`, `policy-directory`, `kubernetes-version`, `ignore-missing-schemas`, `*-version`, `timeout-minutes` | — | — |
+| `reusable-manifests.yml` | `kustomize build`, `helm lint` and `template`, Argo CD `Application` sources, `kubeconform` schema validation, Conftest policies | `kustomize-dirs`, `chart-dirs`, `manifest-paths`, `application-paths`, `policy-directory`, `kubernetes-version`, `schema-locations`, `ignore-missing-schemas`, `*-version`, `timeout-minutes` | — | — |
 | `reusable-image-build.yml` | Build and push one image with Buildx | `image-name`, `registry`, `context`, `file`, `platforms`, `tags`, `timeout-minutes` | `image`, `image-ref`, `digest`, `tag` | `registry-username`, `registry-password` |
 | `reusable-sbom.yml` | Syft SBOM of an image or a source directory | `image-ref`, `scan-path`, `format`, `upload-artifact`, `artifact-name` | `artifact-name` | `registry-username`, `registry-password` |
 | `reusable-image-sign.yml` | Keyless cosign sign, SBOM attestation and verify | `image-ref`, `attest-sbom`, `sbom-artifact`, `sbom-type`, `certificate-identity-regexp`, `certificate-oidc-issuer`, `source-repository`, `cosign-version` | `image-ref` | `registry-username`, `registry-password` |
@@ -302,8 +302,25 @@ separated and may use globs (no `**`; paths with spaces are not supported):
 The job fails if all four lists are empty or a listed source yields no manifest, so a glob must
 match only directories that render something (there is no exclude). `manifest-paths`
 takes every `.yaml`, `.yml` and `.json` file under a path, so keep `kustomization.yaml` and Helm
-values files out of it. `kubeconform` runs with `-strict`; custom resources have no built-in schema,
-so set `ignore-missing-schemas: true` if you have them. Charts are rendered with their default values.
+values files out of it. `kubeconform` runs with `-strict`. Charts are rendered with their default values.
+
+Custom resources have no built-in schema. Give their schemas in `schema-locations`, one
+[kubeconform location template](https://github.com/yannh/kubeconform#overriding-schemas-location)
+per line, as a URL or a path in your repository:
+
+```yaml
+    with:
+      manifest-paths: k8s
+      schema-locations: |
+        schemas/{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json
+        https://raw.githubusercontent.com/datreeio/CRDs-catalog/<commit>/{{ .Group }}/{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json
+```
+
+The built-in schemas are searched first, then yours in order. The files are JSON Schema, not CRD
+YAML (kubeconform's `openapi2jsonschema.py` converts one), and `-strict` does not add
+`additionalProperties: false` to them, so unknown fields pass unless the schema forbids them. Keep
+local schemas out of `manifest-paths`. A resource with no schema in any location fails the job;
+`ignore-missing-schemas: true` skips it instead, and then a mistyped location skips silently too.
 
 With `policy-directory` set, Conftest tests the rendered manifests against every namespace in it, and
 the job fails if no `.rego` file there (`_test.rego` aside) has a `deny`, `violation` or `warn` rule. Without it, no policy check runs.
@@ -324,7 +341,8 @@ chart repository, a `helm` or `directory` block that does not fit the files at t
 `plugin`, jsonnet, `{a,b}` patterns). A path given by directory cannot exclude one Application; list files to do that.
 Helm gets no cluster API list, so templates gated on `.Capabilities.APIVersions` may render less than
 in the cluster.
-Applications that deploy other Applications render custom resources, so set `ignore-missing-schemas: true`.
+Applications that deploy other Applications render custom resources, so give their schema in
+`schema-locations` or set `ignore-missing-schemas: true`.
 
 **Images.** The golden path composes the other three and the security scan. Test runs on every call;
 the rest only on a push to the default branch:
