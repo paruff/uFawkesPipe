@@ -31,6 +31,8 @@ jobs:
     name: Static Analysis
     needs: [preflight]
     uses: paruff/uFawkesPipe/.github/workflows/reusable-lint.yml@82f71c11a71824aa39304ccdb5ef022815449649 # v3.1.0
+    with:
+      formatter: ruff
 
   # ─── Stage 2: Security Scanning ─────────────────────────────────────────
   security:
