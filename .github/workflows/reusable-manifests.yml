@@ -1,0 +1,207 @@
+name: Reusable Manifests
+
+on:
+  workflow_call:
+    inputs:
+      kustomize-dirs:
+        description: "Directories to `kustomize build`, space or newline separated; globs allowed"
+        required: false
+        type: string
+        default: ""
+      chart-dirs:
+        description: "Helm chart directories to lint and template, space or newline separated; globs allowed"
+        required: false
+        type: string
+        default: ""
+      manifest-paths:
+        description: "Files or directories of plain manifests, space or newline separated; globs allowed"
+        required: false
+        type: string
+        default: ""
+      policy-directory:
+        description: "Directory of Conftest (Rego v1) policies; empty skips the policy check"
+        required: false
+        type: string
+        default: ""
+      kubernetes-version:
+        description: "Kubernetes version to validate against, e.g. 1.34.0"
+        required: false
+        type: string
+        default: "master"
+      ignore-missing-schemas:
+        description: "Skip resources that have no schema (custom resources) instead of failing"
+        required: false
+        type: boolean
+        default: false
+      kubeconform-version:
+        description: "kubeconform version, without the leading v"
+        required: false
+        type: string
+        default: "0.8.0"
+      kustomize-version:
+        description: "Kustomize version, without the leading v"
+        required: false
+        type: string
+        default: "5.8.3"
+      helm-version:
+        description: "Helm version, without the leading v"
+        required: false
+        type: string
+        default: "3.22.0"
+      conftest-version:
+        description: "Conftest version, without the leading v"
+        required: false
+        type: string
+        default: "0.71.1"
+      timeout-minutes:
+        description: "Job timeout in minutes"
+        required: false
+        type: number
+        default: 10
+
+permissions: {}  # deny all at workflow level; grant per job below
+
+jobs:
+  manifests:
+    name: Manifests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - name: job-start
+        run: |
+          echo "job-start:$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "sha:${{ github.sha }}"
+          echo "workflow:${{ github.workflow }}"
+          echo "job:${{ github.job }}"
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Each archive is checked against the checksum file its publisher releases with it.
+      - name: Install tools
+        shell: bash
+        env:
+          KUBECONFORM: ${{ inputs.kubeconform-version }}
+          KUSTOMIZE: ${{ inputs.kustomize-version }}
+          HELM: ${{ inputs.helm-version }}
+          CONFTEST: ${{ inputs.conftest-version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          cd "$(mktemp -d)"
+          fetch() {  # url of the archive, url of the checksums
+            file="${1##*/}"
+            curl -fsSL --retry 3 -o "$file" "$1"
+            curl -fsSL --retry 3 -o sums "$2"
+            grep -E " [ *]?${file}\$" sums | sha256sum -c -
+          }
+          url="https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM}"
+          fetch "$url/kubeconform-linux-amd64.tar.gz" "$url/CHECKSUMS"
+          tar -xzf kubeconform-linux-amd64.tar.gz -C "$RUNNER_TEMP/bin" kubeconform
+          url="https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv${KUSTOMIZE}"
+          fetch "$url/kustomize_v${KUSTOMIZE}_linux_amd64.tar.gz" "$url/checksums.txt"
+          tar -xzf "kustomize_v${KUSTOMIZE}_linux_amd64.tar.gz" -C "$RUNNER_TEMP/bin" kustomize
+          url="https://get.helm.sh/helm-v${HELM}-linux-amd64.tar.gz"
+          fetch "$url" "$url.sha256sum"
+          tar -xzf "helm-v${HELM}-linux-amd64.tar.gz" -C "$RUNNER_TEMP/bin" --strip-components=1 linux-amd64/helm
+          url="https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST}"
+          fetch "$url/conftest_${CONFTEST}_Linux_x86_64.tar.gz" "$url/checksums.txt"
+          tar -xzf "conftest_${CONFTEST}_Linux_x86_64.tar.gz" -C "$RUNNER_TEMP/bin" conftest
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # Everything the checks read ends up in $RENDERED. A source that yields no
+      # manifest fails: an empty result would pass both checks.
+      - name: Render manifests
+        shell: bash
+        env:
+          KUSTOMIZE_DIRS: ${{ inputs.kustomize-dirs }}
+          CHART_DIRS: ${{ inputs.chart-dirs }}
+          MANIFEST_PATHS: ${{ inputs.manifest-paths }}
+          KUBERNETES_VERSION: ${{ inputs.kubernetes-version }}
+          RENDERED: ${{ runner.temp }}/rendered
+        run: |
+          mkdir -p "$RENDERED"
+          n=0
+          next() {  # source path: sets $out, unique and still naming the source
+            n=$((n + 1))
+            out="$RENDERED/$n-${1//\//_}"
+          }
+          require_manifest() {
+            grep -q '^kind:' "$out" || { echo "::error::$1 rendered no manifest"; exit 1; }
+          }
+          # Unquoted on purpose: split the list and expand its globs.
+          for dir in $KUSTOMIZE_DIRS; do
+            echo "=== kustomize $dir ==="
+            next "$dir.yaml"
+            kustomize build "$dir" > "$out"
+            require_manifest "$dir"
+          done
+          if [ -n "${CHART_DIRS//[[:space:]]/}" ]; then
+            kube_version=()
+            [ "$KUBERNETES_VERSION" = master ] || kube_version=(--kube-version "$KUBERNETES_VERSION")
+            for dir in $CHART_DIRS; do
+              echo "=== helm $dir ==="
+              # `helm dependency build` needs the chart repositories added first.
+              if [ -f "$dir/Chart.yaml" ] && grep -q '^dependencies:' "$dir/Chart.yaml"; then
+                repo=0
+                for url in $(yq -r '.dependencies[].repository // ""' "$dir/Chart.yaml"); do
+                  case "$url" in
+                    http*) repo=$((repo + 1)); helm repo add --force-update "dep-$n-$repo" "$url" ;;
+                  esac
+                done
+                helm dependency build "$dir"
+              fi
+              helm lint "$dir"
+              next "$dir.yaml"
+              helm template release-name "$dir" --include-crds "${kube_version[@]}" > "$out"
+              require_manifest "$dir"
+            done
+          fi
+          for path in $MANIFEST_PATHS; do
+            [ -e "$path" ] || { echo "::error::$path does not exist"; exit 1; }
+            files=$(find "$path" -type f \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' \) | sort)
+            [ -n "$files" ] || { echo "::error::No manifest files under $path"; exit 1; }
+            while IFS= read -r file; do
+              next "$file"
+              cp "$file" "$out"
+            done <<< "$files"
+          done
+          if [ "$n" -eq 0 ]; then
+            echo "::error::Nothing to check: set kustomize-dirs, chart-dirs or manifest-paths"
+            exit 1
+          fi
+
+      - name: Validate schemas (kubeconform)
+        shell: bash
+        env:
+          KUBERNETES_VERSION: ${{ inputs.kubernetes-version }}
+          IGNORE_MISSING_SCHEMAS: ${{ inputs.ignore-missing-schemas }}
+          RENDERED: ${{ runner.temp }}/rendered
+        run: |
+          args=(-strict -summary -kubernetes-version "$KUBERNETES_VERSION")
+          [ "$IGNORE_MISSING_SCHEMAS" != "true" ] || args+=(-ignore-missing-schemas)
+          kubeconform "${args[@]}" "$RENDERED"
+
+      - name: Check policies (Conftest)
+        if: inputs.policy-directory != ''
+        shell: bash
+        env:
+          POLICY_DIRECTORY: ${{ inputs.policy-directory }}
+          RENDERED: ${{ runner.temp }}/rendered
+        run: |
+          policies=""
+          if [ -d "$POLICY_DIRECTORY" ]; then
+            policies=$(find "$POLICY_DIRECTORY" -type f -name '*.rego' ! -name '*_test.rego')
+          fi
+          if [ -z "$policies" ]; then
+            echo "::error::No policies (*.rego) in policy-directory $POLICY_DIRECTORY"
+            exit 1
+          fi
+          conftest test --policy "$POLICY_DIRECTORY" --all-namespaces "$RENDERED"
+
+      - name: job-finish
+        if: always()
+        run: echo "job-finish:$(date -u +%Y-%m-%dT%H:%M:%SZ)"

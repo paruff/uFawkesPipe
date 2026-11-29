@@ -190,6 +190,7 @@ jobs:
 | `reusable-lint.yml` | Language linters | `languages`, `auto-detect`, `fail-on-warning`, `emergency-bypass`, `timeout-minutes` | `result`, `python-detected`, `shell-detected`, `yaml-detected`, `typescript-detected`, `go-detected` | — |
 | `reusable-security-scanning.yml` | Secret scanning, Trivy, dependency scans, SARIF upload | `scan-type`, `scan-path`, `severity-threshold`, `fail-on-critical`, `upload-sarif`, `gitleaks-config`, `image-ref`, `ignore-unfixed`, `sarif-category`, `scanners`, `skip-dirs` | — | — |
 | `reusable-terraform.yml` | Terraform `fmt -check`, per-module `init -backend=false` and `validate`, `tflint --recursive` | `root-directory`, `terraform-version`, `tflint-version`, `changed-only`, `extra-paths`, `timeout-minutes` | — | — |
+| `reusable-manifests.yml` | `kustomize build`, `helm lint` and `template`, `kubeconform` schema validation, Conftest policies | `kustomize-dirs`, `chart-dirs`, `manifest-paths`, `policy-directory`, `kubernetes-version`, `ignore-missing-schemas`, `*-version`, `timeout-minutes` | — | — |
 | `reusable-dependency-review.yml` | Dependency review on pull requests | `fail-on-severity`, `comment-summary-in-pr`, `base-ref`, `head-ref`, `deny-licenses` | — | — |
 | `reusable-build.yml` | Build and validate (observability stack config, image pins, coverage gate) | `validate-*`, `*-image`, `fail-on-latest`, `allow-latest`, `enable-coverage-gate`, `coverage-threshold`, `python-version`, `coverage-paths` | — | — |
 | `reusable-tests.yml` | Test tiers (unit, integration, health checks) | `test-tiers`, `python-version`, `run-unit`, `unit-test-command`, `integration-test-command`, `compose-profile`, `compose-file`, `health-endpoints`, `coverage-threshold`, `coverage-paths`, `setup-command` | — | `DATABASE_URL` |
@@ -229,6 +230,27 @@ push as well as changed pull requests:
 
 Unformatted files fail the job. In recursive mode TFLint reads the `.tflint.hcl` of each module
 directory, not only the one at the root.
+
+`reusable-manifests.yml` renders what you list, then checks the result. Each list is space or newline
+separated and may use globs (no `**`; paths with spaces are not supported):
+
+```yaml
+    with:
+      kustomize-dirs: platform/apps/*/
+      chart-dirs: charts/api
+      manifest-paths: k8s
+      policy-directory: policy/kubernetes
+      ignore-missing-schemas: true
+```
+
+The job fails if all three lists are empty or a listed source yields no manifest. `manifest-paths`
+takes every `.yaml`, `.yml` and `.json` file under a path, so keep `kustomization.yaml` and Helm
+values files out of it. `kubeconform` runs with `-strict`; custom resources have no built-in schema,
+so set `ignore-missing-schemas: true` if you have them. Charts are rendered with their default values.
+
+With `policy-directory` set, Conftest tests the rendered manifests against every namespace in it, and
+the job fails if it holds no `.rego` file other than `_test.rego`. Without it, no policy check runs.
+Argo CD `Application` sources are not rendered.
 
 **Hook stages in the CI image.** Pass `ci-image: ghcr.io/paruff/ufawkes-ci@sha256:<digest>` to
 `reusable-preflight.yml` and its hook stages run in that container, with the same toolchain as a laptop

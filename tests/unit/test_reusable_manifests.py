@@ -1,6 +1,7 @@
 """Behaviour of reusable-manifests.yml: rendering, schema and policy checks (#325)."""
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -188,5 +189,5 @@ def test_job_shape():
     assert step("Checkout code")["with"]["persist-credentials"] is False
     assert step("Check policies (Conftest)")["if"] == "inputs.policy-directory != ''"
     # Every downloaded tool is checked against its publisher's checksum.
-    assert step("Install tools")["run"].count("fetch http") == 4
+    assert len(re.findall(r'^fetch "', step("Install tools")["run"], re.MULTILINE)) == 4
     assert "sha256sum -c" in step("Install tools")["run"]
