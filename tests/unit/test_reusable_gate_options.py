@@ -1,0 +1,367 @@
+"""Opt-in gate options of the lint and preflight reusables, and check names (#327).
+
+Step scripts are taken from the workflow files and run for real; the linters and
+pre-commit are stubs that record how they were called.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+WORKFLOWS = Path(__file__).parents[2] / ".github" / "workflows"
+
+
+def load(name):
+    return yaml.safe_load((WORKFLOWS / name).read_text())
+
+
+def step(workflow, job, name):
+    steps = load(workflow)["jobs"][job]["steps"]
+    return next(s for s in steps if s.get("name") == name)
+
+
+def stub(directory, name):
+    path = directory / name
+    path.write_text(f'#!/bin/sh\necho "{name} $*" >> "$CALLS"\n')
+    path.chmod(0o755)
+
+
+def run(script, cwd, **env):
+    return subprocess.run(
+        ["bash", "-e", "-c", script],
+        cwd=cwd,
+        env={"PATH": os.environ["PATH"], **env},
+        capture_output=True,
+        text=True,
+    )
+
+
+def run_stubbed(tmp_path, script, **env):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("pip", "ruff", "black", "mypy", "pylint"):
+        stub(bin_dir, name)
+    calls = tmp_path / "calls"
+    calls.write_text("")
+    path = f"{bin_dir}:{os.environ['PATH']}"
+    result = run(script, tmp_path, **env, PATH=path, CALLS=str(calls))
+    return result, calls.read_text().splitlines()
+
+
+def git(repo, *args):
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def commit(repo, path):
+    (repo / path).write_text(path)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", path, "--no-verify")
+    return git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def repo(tmp_path):
+    path = tmp_path / "repo"
+    path.mkdir()
+    git(path, "init", "-q")
+    commit(path, "README.md")
+    return path
+
+
+# ── reusable-lint ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "formatter,expected",
+    [
+        ("black", "black --check --diff ."),
+        ("ruff", "ruff format --check --diff ."),
+    ],
+)
+def test_formatter_input_picks_the_format_check(tmp_path, formatter, expected):
+    script = step("reusable-lint.yml", "python-lint", "Format check")["run"]
+    result, calls = run_stubbed(tmp_path, script, FORMATTER=formatter)
+    assert result.returncode == 0, result.stderr
+    assert expected in calls
+
+
+def test_unknown_formatter_fails(tmp_path):
+    script = step("reusable-lint.yml", "python-lint", "Format check")["run"]
+    result, _ = run_stubbed(tmp_path, script, FORMATTER="blakc")
+    assert result.returncode != 0
+
+
+@pytest.mark.parametrize("tool", ["mypy", "pylint"])
+def test_type_and_pylint_steps_check_every_listed_path(tmp_path, tool):
+    name = {"mypy": "Mypy", "pylint": "Pylint"}[tool]
+    s = step("reusable-lint.yml", "python-lint", name)
+    assert s["if"] == f"inputs.{tool}-paths != ''"
+    result, calls = run_stubbed(tmp_path, s["run"], TARGETS="src\ntests lib\n")
+    assert result.returncode == 0, result.stderr
+    assert f"{tool} src tests lib" in calls
+
+
+def test_lint_defaults_keep_todays_behaviour():
+    inputs = load("reusable-lint.yml")[True]["workflow_call"]["inputs"]
+    assert inputs["formatter"]["default"] == "black"
+    for name in ("mypy-paths", "pylint-paths", "python-requirements"):
+        assert inputs[name]["default"] == ""
+
+
+def detect(repo, base):
+    out = repo.parent / "out"
+    out.write_text("")
+    script = step("reusable-lint.yml", "detect-changes", "Detect languages")["run"]
+    return run(script, repo, BASE=base, GITHUB_OUTPUT=str(out)), out.read_text()
+
+
+def test_detection_sees_the_changed_languages(repo):
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, "app.py")
+    result, out = detect(repo, base)
+    assert result.returncode == 0, result.stderr
+    assert "python=true" in out
+    assert "shell=false" in out
+
+
+def test_detection_fails_when_the_base_is_missing(repo):
+    result, _ = detect(repo, "0" * 40)
+    assert result.returncode != 0
+
+
+def test_detection_has_history_and_its_failure_fails_the_summary():
+    jobs = load("reusable-lint.yml")["jobs"]
+    checkout = next(
+        s
+        for s in jobs["detect-changes"]["steps"]
+        if s.get("uses", "").startswith("actions/checkout@")
+    )
+    assert checkout["with"]["fetch-depth"] == 0
+    summary = step("reusable-lint.yml", "lint-summary", "Check all lint jobs")
+    assert "needs.detect-changes.result" in summary["run"]
+
+
+# ── reusable-preflight: changed-files mode ─────────────────────────────────
+
+
+def scope(repo, mode, from_ref):
+    out = repo.parent / "out"
+    out.write_text("")
+    script = step(
+        "reusable-preflight.yml", "preflight", "Work out which files to check"
+    )["run"]
+    result = run(
+        script,
+        repo,
+        SCOPE=mode,
+        FROM_REF=from_ref,
+        TO_REF="HEAD",
+        GITHUB_OUTPUT=str(out),
+    )
+    return result, out.read_text().strip()
+
+
+def test_scope_all_checks_every_file(repo):
+    result, out = scope(repo, "all", git(repo, "rev-parse", "HEAD"))
+    assert result.returncode == 0, result.stderr
+    assert out == "args=--all-files"
+
+
+def test_scope_changed_checks_the_range(repo):
+    base = git(repo, "rev-parse", "HEAD")
+    result, out = scope(repo, "changed", base)
+    assert result.returncode == 0, result.stderr
+    assert out == f"args=--from-ref {base} --to-ref HEAD"
+
+
+@pytest.mark.parametrize("from_ref", ["", "0" * 40])
+def test_scope_changed_without_a_base_checks_every_file(repo, from_ref):
+    result, out = scope(repo, "changed", from_ref)
+    assert result.returncode == 0, result.stderr
+    assert out.endswith("args=--all-files")
+
+
+def test_unknown_scope_fails(repo):
+    result, _ = scope(repo, "chnaged", "")
+    assert result.returncode != 0
+
+
+@pytest.mark.parametrize("stage", ["pre-commit", "pre-push"])
+def test_both_hook_stages_use_the_scope(stage):
+    s = step(
+        "reusable-preflight.yml", "preflight", f"Run pre-commit hooks ({stage} stage)"
+    )
+    assert "$FILES" in s["run"]
+    assert "--all-files" not in s["run"]
+
+
+# ── reusable-preflight: PR size ────────────────────────────────────────────
+
+SIZE_RUNNER = """
+const sc = JSON.parse(process.argv[3]);
+const script = require("fs").readFileSync(process.argv[2], "utf8");
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const result = { failed: null };
+const github = { rest: {
+  pulls: { get: async () => ({ data: {
+    additions: sc.lines, deletions: 0, labels: sc.labels.map((name) => ({ name })) } }) },
+  issues: { listComments: async () => ({ data: [] }),
+            createComment: async () => { throw new Error("read only token"); } },
+} };
+const core = { warning() {}, setFailed: (m) => { result.failed = String(m); } };
+const context = { repo: { owner: "o", repo: "r" }, issue: { number: 1 } };
+process.env.PR_SIZE_LIMIT = "400";
+process.env.PR_SIZE_MODE = sc.mode;
+console.log = () => {};
+new AsyncFunction("github", "context", "core", script)(github, context, core)
+  .then(() => process.stdout.write(JSON.stringify(result)));
+"""
+
+
+def pr_size(tmp_path, mode, lines, labels=()):
+    script = step("reusable-preflight.yml", "preflight", "Check PR size")
+    (tmp_path / "size.js").write_text(script["with"]["script"])
+    (tmp_path / "run.js").write_text(SIZE_RUNNER)
+    scenario = {"mode": mode, "lines": lines, "labels": list(labels)}
+    out = subprocess.run(
+        ["node", "run.js", "size.js", json.dumps(scenario)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return json.loads(out)["failed"]
+
+
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+
+
+@needs_node
+@pytest.mark.parametrize(
+    "mode,lines,labels,fails",
+    [
+        ("warn", 401, [], False),
+        ("block", 400, [], False),
+        ("block", 401, [], True),
+        ("block", 401, ["large-pr-approved"], False),
+        # A label anyone can add must not open the blocking gate unless the
+        # caller turned emergency-bypass on (the whole step is then skipped).
+        ("block", 401, ["emergency-bypass"], True),
+        ("blocking", 1, [], True),
+    ],
+)
+def test_pr_size_mode(tmp_path, mode, lines, labels, fails):
+    assert (pr_size(tmp_path, mode, lines, labels) is not None) is fails
+
+
+def test_pr_size_warns_by_default():
+    inputs = load("reusable-preflight.yml")[True]["workflow_call"]["inputs"]
+    assert inputs["pr-size-mode"]["default"] == "warn"
+    assert inputs["pre-commit-scope"]["default"] == "all"
+
+
+# ── Coverage comment ───────────────────────────────────────────────────────
+
+
+def test_unit_tests_write_the_coverage_report():
+    s = step("reusable-tests.yml", "unit-tests", "Run unit tests")
+    assert "--cov-report=xml" in s["run"]
+
+
+def test_coverage_comment_is_its_own_opt_in_reusable():
+    # A write permission inside reusable-tests would break every existing caller.
+    for job in load("reusable-tests.yml")["jobs"].values():
+        assert "write" not in job.get("permissions", {}).values()
+    job = load("reusable-coverage-comment.yml")["jobs"]["comment"]
+    assert job["permissions"] == {"pull-requests": "write"}
+
+
+COVERAGE_RUNNER = """
+const sc = JSON.parse(process.argv[3]);
+const script = require("fs").readFileSync(process.argv[2], "utf8");
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const result = { failed: null, created: null, updated: null };
+const github = {
+  paginate: async () => sc.comments,
+  rest: { issues: {
+    listComments() {},
+    createComment: async (a) => { result.created = a.body; },
+    updateComment: async (a) => { result.updated = a.body; },
+  } },
+};
+const core = { warning() {}, setFailed: (m) => { result.failed = String(m); },
+  summary: { addRaw() { return this; }, write: async () => {} } };
+const context = { repo: { owner: "o", repo: "r" }, issue: { number: 1 } };
+process.env.COVERAGE_FILE = "coverage.xml";
+new AsyncFunction("github", "context", "core", "require", script)(
+  github, context, core, require)
+  .then(() => process.stdout.write(JSON.stringify(result)));
+"""
+
+
+def coverage(tmp_path, xml, comments=()):
+    job = load("reusable-coverage-comment.yml")["jobs"]["comment"]
+    script = next(s for s in job["steps"] if s.get("name") == "Comment coverage")
+    (tmp_path / "cov.js").write_text(script["with"]["script"])
+    (tmp_path / "run.js").write_text(COVERAGE_RUNNER)
+    if xml is not None:
+        (tmp_path / "coverage.xml").write_text(xml)
+    out = subprocess.run(
+        ["node", "run.js", "cov.js", json.dumps({"comments": list(comments)})],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return json.loads(out)
+
+
+XML = '<?xml version="1.0" ?>\n<coverage version="7" line-rate="0.8768">\n</coverage>'
+
+
+@needs_node
+def test_coverage_comment_is_created_then_updated(tmp_path):
+    first = coverage(tmp_path, XML)
+    assert "87.7%" in first["created"]
+    again = coverage(tmp_path, XML, [{"id": 5, "body": first["created"]}])
+    assert again["created"] is None
+    assert "87.7%" in again["updated"]
+
+
+@needs_node
+def test_coverage_comment_fails_on_a_report_with_no_rate(tmp_path):
+    assert coverage(tmp_path, "<coverage/>")["failed"]
+
+
+# ── Check names ────────────────────────────────────────────────────────────
+
+MINOR = {"a", "an", "and", "of", "or", "the", "to"}
+
+
+def test_reusable_job_names_follow_the_naming_rule():
+    """Title Case, plain text (README, "Check names")."""
+    bad = []
+    for path in sorted(WORKFLOWS.glob("reusable-*.yml")):
+        for key, job in load(path.name)["jobs"].items():
+            name = job.get("name", "")
+            words = name.split()
+            ok = bool(words) and re.fullmatch(r"[A-Za-z0-9 ,&-]+", name)
+            ok = ok and all(
+                w[0].isupper() or w[0].isdigit() or w == "&" or (i and w in MINOR)
+                for i, w in enumerate(words)
+            )
+            if not ok:
+                bad.append(f"{path.name}:{key}: {name!r}")
+    assert not bad, "\n".join(bad)
