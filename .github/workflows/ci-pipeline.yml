@@ -20,7 +20,7 @@ jobs:
   # ─── Stage 0: Pre-flight ──────────────────────────────────────────────────
   preflight:
     name: Pre-flight
-    uses: paruff/uFawkesPipe/.github/workflows/reusable-preflight.yml@93650e69ae0fa22d9e1aaff0d4b98236ab52ab14 # v1.15.0-beta.1
+    uses: paruff/uFawkesPipe/.github/workflows/reusable-preflight.yml@82f71c11a71824aa39304ccdb5ef022815449649 # v3.1.0
     with:
       pr-size-limit: 0
       # The hook stages run in the suite's CI image (ci-pipeline spec R4).
@@ -30,16 +30,20 @@ jobs:
   lint:
     name: Static Analysis
     needs: [preflight]
-    uses: paruff/uFawkesPipe/.github/workflows/reusable-lint.yml@41f3e92d6fb63b3779595bed3e44333c67d37028 # v1.15.0-beta.1
+    uses: paruff/uFawkesPipe/.github/workflows/reusable-lint.yml@82f71c11a71824aa39304ccdb5ef022815449649 # v3.1.0
+    with:
+      formatter: ruff
 
   # ─── Stage 2: Security Scanning ─────────────────────────────────────────
   security:
     name: Security Scanning
     needs: [lint]
-    uses: paruff/uFawkesPipe/.github/workflows/reusable-security-scanning.yml@41f3e92d6fb63b3779595bed3e44333c67d37028 # v1.15.0-beta.1
+    uses: paruff/uFawkesPipe/.github/workflows/reusable-security-scanning.yml@82f71c11a71824aa39304ccdb5ef022815449649 # v3.1.0
     with:
       scan-type: all
-      severity-threshold: MEDIUM
+      # An exact list: name every severity to keep gating on all of them.
+      severity-threshold: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+      scanners: vuln,secret
       fail-on-critical: true
       upload-sarif: true
 
@@ -47,7 +51,7 @@ jobs:
   dependency-review:
     name: Dependency Review
     needs: [lint]
-    uses: paruff/uFawkesPipe/.github/workflows/reusable-dependency-review.yml@93650e69ae0fa22d9e1aaff0d4b98236ab52ab14 # v1.15.0-beta.1
+    uses: paruff/uFawkesPipe/.github/workflows/reusable-dependency-review.yml@82f71c11a71824aa39304ccdb5ef022815449649 # v3.1.0
     with:
       fail-on-severity: high
 
@@ -55,7 +59,7 @@ jobs:
   build:
     name: Build & Validate
     needs: [security, dependency-review]
-    uses: paruff/uFawkesPipe/.github/workflows/reusable-build.yml@41f3e92d6fb63b3779595bed3e44333c67d37028 # v1.15.0-beta.1
+    uses: paruff/uFawkesPipe/.github/workflows/reusable-build.yml@82f71c11a71824aa39304ccdb5ef022815449649 # v3.1.0
     with:
       fail-on-latest: true
       coverage-paths: "tests/unit"
