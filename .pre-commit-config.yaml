@@ -174,7 +174,7 @@ repos:
           - LICENSE
           - --comment-style
           - "#"
-        exclude: ^(\.github/|\.pre-commit-config\.yaml|\.yamllint|platform/apps/.*/upstream/|examples/|tests/fixtures/terraform/)
+        exclude: ^(\.github/|\.pre-commit-config\.yaml|\.yamllint|platform/apps/.*/upstream/|examples/|tests/fixtures/(terraform|manifests)/)
 
   # ============================================================================
   # Type-check Pipe's own code (shift-left spec R2, decided 2026-10-06): mypy for

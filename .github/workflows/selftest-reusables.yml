@@ -10,6 +10,8 @@ on:
       - ".github/workflows/reusable-security-scanning.yml"
       - ".github/workflows/reusable-terraform.yml"
       - "tests/fixtures/terraform/**"
+      - ".github/workflows/reusable-manifests.yml"
+      - "tests/fixtures/manifests/**"
       - ".github/workflows/selftest-reusables.yml"
 
 permissions:
@@ -25,6 +27,17 @@ jobs:
       root-directory: tests/fixtures/terraform
       # Run the tools even when a PR changes only the workflow.
       changed-only: false
+
+  manifests:
+    name: manifests validates kustomize, helm and plain sources
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-manifests.yml
+    with:
+      kustomize-dirs: tests/fixtures/manifests/kustomize
+      chart-dirs: tests/fixtures/manifests/chart
+      manifest-paths: tests/fixtures/manifests/plain
+      policy-directory: tests/fixtures/manifests/policy
 
   security-scanning-image:
     name: security-scanning scans an image
