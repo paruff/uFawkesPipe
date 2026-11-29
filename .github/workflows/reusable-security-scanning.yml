@@ -4,7 +4,9 @@ on:
   workflow_call:
     inputs:
       scan-type:
-        description: "Type of scan: all, secrets, vulnerabilities, dependencies, container"
+        description: >-
+          Comma-separated list of scan types: all, secrets, vulnerabilities, dependencies,
+          container. all means secrets, vulnerabilities and dependencies.
         required: false
         type: string
         default: "all"
@@ -19,7 +21,7 @@ on:
         type: string
         default: "MEDIUM"
       fail-on-critical:
-        description: "Fail the job when the Trivy scan finds vulnerabilities"
+        description: "Fail the job when the Trivy scan has findings"
         required: false
         type: boolean
         default: true
@@ -53,6 +55,20 @@ on:
         required: false
         type: string
         default: "trivy-filesystem"
+      scanners:
+        description: >-
+          Trivy scanners, comma-separated without spaces (vuln, misconfig, secret, license). Empty means
+          vuln for a filesystem scan and Trivy's default for an image scan.
+        required: false
+        type: string
+        default: ""
+      skip-dirs:
+        description: >-
+          Directories the Trivy filesystem or image scan skips, comma-separated without
+          spaces; globs such as platform/apps/*/upstream work.
+        required: false
+        type: string
+        default: ""
 
 permissions: {}  # deny all at workflow level; grant per job below
 
@@ -79,6 +95,27 @@ jobs:
           # Full history required for Gitleaks to resolve commit ranges
           fetch-depth: 0
 
+      # Rejects unknown names: a typo must not give a green run that scanned nothing.
+      - name: Select scan types
+        id: types
+        env:
+          SCAN_TYPE: ${{ inputs.scan-type }}
+        run: |
+          set -f  # no globbing of the input
+          selected=""
+          for type in $(tr ',A-Z' ' a-z' <<< "$SCAN_TYPE"); do
+            case "$type" in
+              all) selected="$selected secrets vulnerabilities dependencies" ;;
+              secrets|vulnerabilities|dependencies|container) selected="$selected $type" ;;
+              *) echo "::error::Unknown scan-type '$type'"; exit 1 ;;
+            esac
+          done
+          if [ -z "$selected" ]; then
+            echo "::error::scan-type is empty"
+            exit 1
+          fi
+          for type in $selected; do echo "$type=true" >> "$GITHUB_OUTPUT"; done
+
       # ─── Secret Scanning (Gitleaks) ─────────────────────────────────────
       # Runs the gitleaks CLI directly rather than gitleaks/gitleaks-action:
       # that action's pull_request path derives its scan range from
@@ -88,7 +125,7 @@ jobs:
       # history imported via `git subtree add`), with no override available
       # for the head side. A full-history scan sidesteps that class of bug.
       - name: Install gitleaks
-        if: inputs.scan-type == 'all' || inputs.scan-type == 'secrets'
+        if: steps.types.outputs.secrets == 'true'
         run: |
           curl -sSLO https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz
           echo "9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c  gitleaks_8.24.3_linux_x64.tar.gz" | sha256sum -c -
@@ -97,7 +134,7 @@ jobs:
 
       - name: Run secret scanning (Gitleaks)
         id: gitleaks
-        if: inputs.scan-type == 'all' || inputs.scan-type == 'secrets'
+        if: steps.types.outputs.secrets == 'true'
         env:
           GITLEAKS_CONFIG: ${{ inputs.gitleaks-config }}
         run: |
@@ -109,7 +146,7 @@ jobs:
             --report-path=gitleaks-results.sarif
 
       - name: Upload Gitleaks results to GitHub Security
-        if: always() && inputs.upload-sarif && (inputs.scan-type == 'all' || inputs.scan-type == 'secrets')
+        if: always() && inputs.upload-sarif && steps.types.outputs.secrets == 'true'
         uses: github/codeql-action/upload-sarif@776237d428f23fefc3d9e0fe1962921cbcd53e17  # v4.2.5
         with:
           sarif_file: "gitleaks-results.sarif"
@@ -128,7 +165,7 @@ jobs:
       # positives). Unlike gitleaks-action, its pull_request handling reads
       # base/head straight from the event payload, not a paginated API call.
       - name: Run secret scanning (TruffleHog)
-        if: inputs.scan-type == 'all' || inputs.scan-type == 'secrets'
+        if: steps.types.outputs.secrets == 'true'
         uses: trufflesecurity/trufflehog@d232362a64a09a9e7d58267b8f5acef00ae90e23  # v3.100.0
         with:
           path: .
@@ -139,7 +176,7 @@ jobs:
       # trivy-action v0.36.0 ignores the version parameter and runs 0.74.0.
       # For image scans, use trivy-action which handles digest format correctly.
       - name: Install Trivy 0.76.2
-        if: (inputs.scan-type == 'all' || inputs.scan-type == 'vulnerabilities') && inputs.image-ref == ''
+        if: steps.types.outputs.vulnerabilities == 'true' && inputs.image-ref == ''
         run: |
           mkdir -p "$HOME/.local/bin"
           curl -sSLO https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz
@@ -150,17 +187,20 @@ jobs:
 
       - name: Run Trivy filesystem scanner
         id: trivy-fs
-        if: (inputs.scan-type == 'all' || inputs.scan-type == 'vulnerabilities') && inputs.image-ref == ''
+        if: steps.types.outputs.vulnerabilities == 'true' && inputs.image-ref == ''
         env:
           SEVERITY_THRESHOLD: ${{ inputs.severity-threshold }}
           IGNORE_UNFIXED: ${{ inputs.ignore-unfixed }}
           SCAN_PATH: ${{ inputs.scan-path }}
           FAIL_ON_CRITICAL: ${{ inputs.fail-on-critical }}
+          SCANNERS: ${{ inputs.scanners }}
+          SKIP_DIRS: ${{ inputs.skip-dirs }}
         run: |
           exit_code=0
           if [ "$FAIL_ON_CRITICAL" = "true" ]; then exit_code=1; fi
           trivy fs \
-            --scanners vuln \
+            --scanners "${SCANNERS:-vuln}" \
+            ${SKIP_DIRS:+--skip-dirs "$SKIP_DIRS"} \
             --severity "$SEVERITY_THRESHOLD" \
             --ignore-unfixed="$IGNORE_UNFIXED" \
             --exit-code "$exit_code" \
@@ -171,14 +211,17 @@ jobs:
       # SARIF is for the Security tab; this prints the same findings in the job log.
       - name: Print Trivy findings table (filesystem)
         continue-on-error: true  # display only; never gate on it
-        if: always() && (inputs.scan-type == 'all' || inputs.scan-type == 'vulnerabilities') && inputs.image-ref == '' && steps.trivy-fs.outcome != 'skipped'
+        if: always() && steps.types.outputs.vulnerabilities == 'true' && inputs.image-ref == '' && steps.trivy-fs.outcome != 'skipped'
         env:
           SEVERITY_THRESHOLD: ${{ inputs.severity-threshold }}
           IGNORE_UNFIXED: ${{ inputs.ignore-unfixed }}
           SCAN_PATH: ${{ inputs.scan-path }}
+          SCANNERS: ${{ inputs.scanners }}
+          SKIP_DIRS: ${{ inputs.skip-dirs }}
         run: |
           trivy fs \
-            --scanners vuln \
+            --scanners "${SCANNERS:-vuln}" \
+            ${SKIP_DIRS:+--skip-dirs "$SKIP_DIRS"} \
             --severity "$SEVERITY_THRESHOLD" \
             --ignore-unfixed="$IGNORE_UNFIXED" \
             --format table \
@@ -187,7 +230,7 @@ jobs:
 
       - name: Run Trivy image scanner
         id: trivy-image
-        if: (inputs.scan-type == 'all' || inputs.scan-type == 'vulnerabilities') && inputs.image-ref != ''
+        if: steps.types.outputs.vulnerabilities == 'true' && inputs.image-ref != ''
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
           version: v0.76.2
@@ -197,12 +240,14 @@ jobs:
           output: "trivy-results.sarif"
           severity: ${{ inputs.severity-threshold }}
           ignore-unfixed: ${{ inputs.ignore-unfixed }}
+          scanners: ${{ inputs.scanners }}
+          skip-dirs: ${{ inputs.skip-dirs }}
           exit-code: ${{ inputs.fail-on-critical && '1' || '0' }}
 
       # Runs even when the scan above failed, so the failing package/CVE is in the log.
       - name: Print Trivy findings table (image)
         continue-on-error: true  # display only; never gate on it
-        if: always() && (inputs.scan-type == 'all' || inputs.scan-type == 'vulnerabilities') && inputs.image-ref != '' && steps.trivy-image.outcome != 'skipped'
+        if: always() && steps.types.outputs.vulnerabilities == 'true' && inputs.image-ref != '' && steps.trivy-image.outcome != 'skipped'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
           version: v0.76.2
@@ -211,11 +256,13 @@ jobs:
           format: "table"
           severity: ${{ inputs.severity-threshold }}
           ignore-unfixed: ${{ inputs.ignore-unfixed }}
+          scanners: ${{ inputs.scanners }}
+          skip-dirs: ${{ inputs.skip-dirs }}
           exit-code: "0"
 
       # always(): a failed gate must still report what it found.
       - name: Upload Trivy results to GitHub Security
-        if: always() && hashFiles('trivy-results.sarif') != '' && inputs.upload-sarif && (inputs.scan-type == 'all' || inputs.scan-type == 'vulnerabilities')
+        if: always() && hashFiles('trivy-results.sarif') != '' && inputs.upload-sarif && steps.types.outputs.vulnerabilities == 'true'
         uses: github/codeql-action/upload-sarif@776237d428f23fefc3d9e0fe1962921cbcd53e17  # v4.2.5
         with:
           sarif_file: "trivy-results.sarif"
@@ -223,7 +270,7 @@ jobs:
 
       # ─── Dependency Scanning ────────────────────────────────────────────
       - name: Check Python dependencies
-        if: (inputs.scan-type == 'all' || inputs.scan-type == 'dependencies')
+        if: steps.types.outputs.dependencies == 'true'
         run: |
           if [ -f "requirements.txt" ]; then
             echo "📦 Found requirements.txt — scanning dependencies..."
@@ -232,7 +279,7 @@ jobs:
           fi
 
       - name: Check Node dependencies
-        if: (inputs.scan-type == 'all' || inputs.scan-type == 'dependencies')
+        if: steps.types.outputs.dependencies == 'true'
         run: |
           if [ -f "package.json" ]; then
             echo "📦 Found package.json — running npm audit..."
@@ -241,7 +288,7 @@ jobs:
 
       # ─── Container Scanning ─────────────────────────────────────────────
       - name: Scan Dockerfiles
-        if: inputs.scan-type == 'container'
+        if: steps.types.outputs.container == 'true'
         env:
           SCAN_PATH: ${{ inputs.scan-path }}
           SEVERITY_THRESHOLD: ${{ inputs.severity-threshold }}
@@ -272,6 +319,11 @@ jobs:
           SCAN_TYPE: ${{ inputs.scan-type }}
           SEVERITY_THRESHOLD: ${{ inputs.severity-threshold }}
           FAIL_ON_CRITICAL: ${{ inputs.fail-on-critical }}
+          SECRETS: ${{ steps.types.outputs.secrets }}
+          VULNERABILITIES: ${{ steps.types.outputs.vulnerabilities }}
+          DEPENDENCIES: ${{ steps.types.outputs.dependencies }}
+          CONTAINER: ${{ steps.types.outputs.container }}
+          SCANNERS: ${{ inputs.scanners }}
         run: |
           echo "### Security Scan Summary" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
@@ -283,19 +335,10 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "**Scans Performed:**" >> $GITHUB_STEP_SUMMARY
 
-          if [ "${SCAN_TYPE}" == "all" ]; then
-            echo "- ✅ Secret scanning (Gitleaks + TruffleHog)" >> $GITHUB_STEP_SUMMARY
-            echo "- ✅ Vulnerability scanning (Trivy FS)" >> $GITHUB_STEP_SUMMARY
-            echo "- ✅ Dependency scanning" >> $GITHUB_STEP_SUMMARY
-          elif [ "${SCAN_TYPE}" == "secrets" ]; then
-            echo "- ✅ Secret scanning (Gitleaks + TruffleHog)" >> $GITHUB_STEP_SUMMARY
-          elif [ "${SCAN_TYPE}" == "vulnerabilities" ]; then
-            echo "- ✅ Vulnerability scanning (Trivy FS)" >> $GITHUB_STEP_SUMMARY
-          elif [ "${SCAN_TYPE}" == "dependencies" ]; then
-            echo "- ✅ Dependency scanning" >> $GITHUB_STEP_SUMMARY
-          elif [ "${SCAN_TYPE}" == "container" ]; then
-            echo "- ✅ Container image scanning" >> $GITHUB_STEP_SUMMARY
-          fi
+          if [ "$SECRETS" = "true" ]; then echo "- ✅ Secret scanning (Gitleaks + TruffleHog)" >> $GITHUB_STEP_SUMMARY; fi
+          if [ "$VULNERABILITIES" = "true" ]; then echo "- ✅ Trivy scan (scanners: ${SCANNERS:-default})" >> $GITHUB_STEP_SUMMARY; fi
+          if [ "$DEPENDENCIES" = "true" ]; then echo "- ✅ Dependency scanning" >> $GITHUB_STEP_SUMMARY; fi
+          if [ "$CONTAINER" = "true" ]; then echo "- ✅ Dockerfile scanning" >> $GITHUB_STEP_SUMMARY; fi
 
       - name: job-finish
         if: always()
