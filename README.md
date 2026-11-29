@@ -236,20 +236,21 @@ separated and may use globs (no `**`; paths with spaces are not supported):
 
 ```yaml
     with:
-      kustomize-dirs: platform/apps/*/
+      kustomize-dirs: overlays/*
       chart-dirs: charts/api
       manifest-paths: k8s
       policy-directory: policy/kubernetes
       ignore-missing-schemas: true
 ```
 
-The job fails if all three lists are empty or a listed source yields no manifest. `manifest-paths`
+The job fails if all three lists are empty or a listed source yields no manifest, so a glob must
+match only directories that render something (there is no exclude). `manifest-paths`
 takes every `.yaml`, `.yml` and `.json` file under a path, so keep `kustomization.yaml` and Helm
 values files out of it. `kubeconform` runs with `-strict`; custom resources have no built-in schema,
 so set `ignore-missing-schemas: true` if you have them. Charts are rendered with their default values.
 
 With `policy-directory` set, Conftest tests the rendered manifests against every namespace in it, and
-the job fails if it holds no `.rego` file other than `_test.rego`. Without it, no policy check runs.
+the job fails if no `.rego` file there (`_test.rego` aside) has a `deny`, `violation` or `warn` rule. Without it, no policy check runs.
 Argo CD `Application` sources are not rendered.
 
 **Hook stages in the CI image.** Pass `ci-image: ghcr.io/paruff/ufawkes-ci@sha256:<digest>` to

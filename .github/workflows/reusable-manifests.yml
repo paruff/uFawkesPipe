@@ -81,7 +81,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # Each archive is checked against the checksum file its publisher releases with it.
+      # The checksum file comes from the same release: it catches a corrupt download only.
       - name: Install tools
         shell: bash
         env:
@@ -147,7 +147,8 @@ jobs:
               # `helm dependency build` needs the chart repositories added first.
               if [ -f "$dir/Chart.yaml" ] && grep -q '^dependencies:' "$dir/Chart.yaml"; then
                 repo=0
-                for url in $(yq -r '.dependencies[].repository // ""' "$dir/Chart.yaml"); do
+                urls=$(yq -r '.dependencies[].repository // ""' "$dir/Chart.yaml")
+                for url in $urls; do
                   case "$url" in
                     http*) repo=$((repo + 1)); helm repo add --force-update "dep-$n-$repo" "$url" ;;
                   esac
@@ -162,12 +163,16 @@ jobs:
           fi
           for path in $MANIFEST_PATHS; do
             [ -e "$path" ] || { echo "::error::$path does not exist"; exit 1; }
-            files=$(find "$path" -type f \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' \) | sort)
-            [ -n "$files" ] || { echo "::error::No manifest files under $path"; exit 1; }
+            # -L: a symlinked manifest is checked too.
+            files=$(find -L "$path" -type f \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' \) | sort)
+            found=0
             while IFS= read -r file; do
+              [ -n "$file" ] || continue
               next "$file"
               cp "$file" "$out"
+              ! grep -qE '^kind:|"kind"[[:space:]]*:' "$out" || found=1
             done <<< "$files"
+            [ "$found" -eq 1 ] || { echo "::error::$path holds no manifest"; exit 1; }
           done
           if [ "$n" -eq 0 ]; then
             echo "::error::Nothing to check: set kustomize-dirs, chart-dirs or manifest-paths"
@@ -182,7 +187,12 @@ jobs:
           RENDERED: ${{ runner.temp }}/rendered
         run: |
           args=(-strict -summary -kubernetes-version "$KUBERNETES_VERSION")
-          [ "$IGNORE_MISSING_SCHEMAS" != "true" ] || args+=(-ignore-missing-schemas)
+          if [ "$IGNORE_MISSING_SCHEMAS" = "true" ]; then
+            # A mistyped version has no schemas at all, which would skip everything.
+            echo '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"probe"}}' |
+              kubeconform "${args[@]}" -
+            args+=(-ignore-missing-schemas)
+          fi
           kubeconform "${args[@]}" "$RENDERED"
 
       - name: Check policies (Conftest)
@@ -192,12 +202,14 @@ jobs:
           POLICY_DIRECTORY: ${{ inputs.policy-directory }}
           RENDERED: ${{ runner.temp }}/rendered
         run: |
-          policies=""
+          # A policy is a rule Conftest runs: deny, violation or warn, with any _suffix.
+          rules=""
           if [ -d "$POLICY_DIRECTORY" ]; then
-            policies=$(find "$POLICY_DIRECTORY" -type f -name '*.rego' ! -name '*_test.rego')
+            rules=$(find -L "$POLICY_DIRECTORY" -type f -name '*.rego' ! -name '*_test.rego' \
+              -exec grep -hE '^(deny|violation|warn)(_[A-Za-z0-9_]+)?([^A-Za-z0-9_]|$)' {} +) || true
           fi
-          if [ -z "$policies" ]; then
-            echo "::error::No policies (*.rego) in policy-directory $POLICY_DIRECTORY"
+          if [ -z "$rules" ]; then
+            echo "::error::No policies (deny, violation or warn rules in *.rego) in policy-directory $POLICY_DIRECTORY"
             exit 1
           fi
           conftest test --policy "$POLICY_DIRECTORY" --all-namespaces "$RENDERED"
