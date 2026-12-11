@@ -65,7 +65,9 @@ def git(repo, *args):
 
 
 def commit(repo, path):
-    (repo / path).write_text(path)
+    target = repo / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(path)
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", path, "--no-verify")
     return git(repo, "rev-parse", "HEAD")
@@ -120,12 +122,17 @@ def test_lint_defaults_keep_todays_behaviour():
         assert inputs[name]["default"] == ""
 
 
-def detect(repo, base, requirements=""):
+def detect(repo, base, requirements="", **env):
     out = repo.parent / "out"
     out.write_text("")
     script = step("reusable-lint.yml", "detect-changes", "Detect languages")["run"]
     result = run(
-        script, repo, BASE=base, REQUIREMENTS=requirements, GITHUB_OUTPUT=str(out)
+        script,
+        repo,
+        BASE=base,
+        REQUIREMENTS=requirements,
+        GITHUB_OUTPUT=str(out),
+        **env,
     )
     assert result.returncode == 0, result.stderr
     return dict(line.split("=") for line in out.read_text().split())
@@ -142,7 +149,15 @@ def test_detection_sees_every_commit_since_the_base(repo):
 
 @pytest.mark.parametrize("base", ["", "0" * 40])
 def test_detection_without_a_base_lints_every_language(repo, base):
-    assert set(detect(repo, base).values()) == {"true"}
+    # TypeScript needs a package.json at the root (see the #347 tests below).
+    detected = detect(repo, base)
+    assert {k: v for k, v in detected.items() if k != "typescript"} == {
+        "python": "true",
+        "shell": "true",
+        "yaml": "true",
+        "go": "true",
+    }
+    assert detected["typescript"] == "false"
 
 
 @pytest.mark.parametrize(
@@ -152,6 +167,57 @@ def test_python_checks_run_when_their_configuration_changes(repo, path):
     base = git(repo, "rev-parse", "HEAD")
     commit(repo, path)
     assert detect(repo, base, requirements="deps")["python"] == "true"
+
+
+def test_javascript_without_package_json_skips_typescript(repo):
+    """A .js file alone (an OpenCode plugin) is not an npm project (#347)."""
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, ".opencode/plugins/shift-left.js")
+    assert detect(repo, base)["typescript"] == "false"
+
+
+def test_javascript_with_package_json_lints_typescript(repo):
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, "package.json")
+    commit(repo, "index.js")
+    assert detect(repo, base)["typescript"] == "true"
+
+
+def test_languages_input_wins_over_detection(repo):
+    """An explicit list turns on exactly those languages."""
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, "index.js")
+    assert detect(repo, base, LANGUAGES="python,shell") == {
+        "python": "true",
+        "shell": "true",
+        "yaml": "false",
+        "typescript": "false",
+        "go": "false",
+    }
+
+
+def test_auto_detect_off_lints_nothing(repo):
+    """auto-detect: false with no list lints nothing, rather than everything."""
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, "index.js")
+    assert set(detect(repo, base, AUTO_DETECT="false").values()) == {"false"}
+
+
+def test_unknown_language_fails_the_job(repo):
+    """A typo in languages must fail, not silently lint nothing."""
+    out = repo.parent / "out"
+    out.write_text("")
+    script = step("reusable-lint.yml", "detect-changes", "Detect languages")["run"]
+    result = run(
+        script,
+        repo,
+        BASE=git(repo, "rev-parse", "HEAD"),
+        REQUIREMENTS="",
+        GITHUB_OUTPUT=str(out),
+        LANGUAGES="python,javascript",
+    )
+    assert result.returncode != 0
+    assert "javascript" in result.stdout
 
 
 def test_detection_has_history_and_every_event_base():
