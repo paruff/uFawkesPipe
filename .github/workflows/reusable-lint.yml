@@ -105,7 +105,33 @@ jobs:
           # PR base, merge queue base, or the tip before the push
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           REQUIREMENTS: ${{ inputs.python-requirements }}
+          LANGUAGES: ${{ inputs.languages }}
+          AUTO_DETECT: ${{ inputs.auto-detect }}
         run: |
+          # Nothing is linted unless a run below turns it on.
+          for lang in python shell yaml typescript go; do
+            echo "$lang=false" >> "$GITHUB_OUTPUT"
+          done
+
+          # An explicit list is the caller's decision: turn on exactly those.
+          if [[ -n "$LANGUAGES" ]]; then
+            for lang in ${LANGUAGES//,/ }; do
+              case "$lang" in
+                python|shell|yaml|typescript|go)
+                  echo "$lang=true" >> "$GITHUB_OUTPUT" ;;
+                *)
+                  echo "::error::languages has unknown entry '$lang' (python, shell, yaml, typescript, go)"
+                  exit 1 ;;
+              esac
+            done
+            echo "::notice::Linting the languages the caller listed: $LANGUAGES"
+            exit 0
+          fi
+          if [[ "$AUTO_DETECT" == "false" ]]; then
+            echo "::notice::auto-detect is off and no languages were listed; nothing to lint"
+            exit 0
+          fi
+
           # New branches, force pushes and manual runs have no base: lint everything.
           all=false
           changed=""
@@ -119,8 +145,6 @@ jobs:
           detect() {
             if [[ "$all" == "true" ]] || grep -qE "$2" <<< "$changed"; then
               echo "$1=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "$1=false" >> "$GITHUB_OUTPUT"
             fi
           }
           # Configuration and requirements can break a check as much as code can.
@@ -132,7 +156,13 @@ jobs:
           fi
           detect shell '\.(sh|bash)$'
           detect yaml '\.(yaml|yml)$'
-          detect typescript '\.(ts|tsx|js|jsx)$'
+          # The TypeScript job runs setup-node with `cache: npm` and `npm ci`: a .js
+          # file alone (an OpenCode plugin) is not a Node project (#347).
+          if [[ -f package.json ]]; then
+            detect typescript '\.(ts|tsx|js|jsx)$'
+          elif [[ "$all" == "true" ]] || grep -qE '\.(ts|tsx|js|jsx)$' <<< "$changed"; then
+            echo "::notice::JavaScript/TypeScript changed but no package.json at the repository root; skipping TypeScript lint"
+          fi
           detect go '\.go$'
 
       - name: job-finish
