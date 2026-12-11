@@ -37,7 +37,7 @@ repos:
   # Python — Ruff (lint + format, replaces flake8/black/isort)
   # ============================================================================
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.2
+    rev: v0.17.6
     hooks:
       - id: ruff
         name: Lint Python with Ruff
@@ -60,7 +60,7 @@ repos:
   # Markdown Linting
   # ============================================================================
   - repo: https://github.com/igorshubovych/markdownlint-cli
-    rev: v0.50.0
+    rev: v0.50.1
     hooks:
       - id: markdownlint
         name: Lint Markdown files
@@ -141,7 +141,7 @@ repos:
   # Terraform (for repos with infra/)
   # ============================================================================
   - repo: https://github.com/antonbabenko/pre-commit-terraform
-    rev: v1.109.3
+    rev: v1.109.5
     hooks:
       - id: terraform_fmt
         exclude: ^tests/fixtures/terraform/  # self-test fixture
@@ -182,7 +182,7 @@ repos:
   # dependencies (mypy in its own env, tsc from pre-commit's node environment).
   # ============================================================================
   - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v2.4.0
+    rev: v2.4.1
     hooks:
       - id: mypy
         name: Type-check Python (mypy)
@@ -219,7 +219,7 @@ repos:
         name: Lint GitHub Actions workflows (actionlint)
 
   - repo: https://github.com/python-jsonschema/check-jsonschema
-    rev: 0.38.2
+    rev: 0.39.0
     hooks:
       - id: check-github-workflows
         name: Validate workflow schemas
