@@ -236,13 +236,18 @@ def test_verify_checks_the_signer_and_the_calling_repository(tmp_path, attest):
     assert calls == expected
 
 
-def test_default_identity_is_this_reusable_and_can_be_replaced():
-    identity = inputs("image-sign")["certificate-identity-regexp"]["default"]
+@pytest.mark.parametrize("name", ["image-sign", "python-service-golden-path"])
+def test_default_identity_is_this_reusable_and_can_be_replaced(name):
+    identity = inputs(name)["certificate-identity-regexp"]["default"]
     signer = (
-        "https://github.com/paruff/uFawkesPipe/"
+        "https://github.com/uFawkes/uFawkesPipe/"
         ".github/workflows/reusable-image-sign.yml@refs/tags/v2.1.0"
     )
     assert re.search(identity, signer)
+    assert re.search(
+        identity, signer.replace("uFawkes/uFawkesPipe", "ufawkes/ufawkespipe")
+    )
+    assert not re.search(identity, signer.replace("uFawkes/", "someone/"))
     assert not re.search(identity, signer.replace("image-sign", "other"))
     env = step("image-sign", "sign", "Verify")["env"]
     assert env["IDENTITY"] == "${{ inputs.certificate-identity-regexp }}"

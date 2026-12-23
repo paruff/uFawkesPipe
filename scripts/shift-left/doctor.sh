@@ -68,7 +68,7 @@ import os, re, sys, yaml
 cfg = yaml.safe_load(open(sys.argv[1])) or {}
 manifest_path = sys.argv[2]
 manifest = {h["id"]: h for h in (yaml.safe_load(open(manifest_path)) or [])} if os.path.exists(manifest_path) else {}
-is_pipe = lambda url: str(url).lower().rstrip("/").removesuffix(".git").endswith("paruff/ufawkespipe")
+is_pipe = lambda url: str(url).lower().rstrip("/").removesuffix(".git").endswith(("ufawkes/ufawkespipe", "paruff/ufawkespipe"))
 files = sys.stdin.read().splitlines()
 print("min\t%s" % cfg.get("minimum_pre_commit_version", ""))
 for s in cfg.get("default_install_hook_types") or ["pre-commit"]:
@@ -162,7 +162,7 @@ done < <(field hook)
 # --- D5: stamps ----------------------------------------------------------------
 stamps="$(git rev-parse --git-path shift-left)"
 d5=0
-has_hook() { field hookid | cut -f2 | grep -qx "$1"; }
+has_hook() { grep -qx "$1" < <(field hookid | cut -f2); }
 if ! has_hook shift-left-stamp; then
   fail D5 "no shift-left-stamp hook, so nothing records that hooks ran" "add the shift-left-stamp hooks from uFawkesPipe (.pre-commit-hooks.yaml)"
   d5=1

@@ -7,7 +7,7 @@ import yaml
 
 WORKFLOWS = Path(__file__).parents[2] / ".github" / "workflows"
 USE = re.compile(
-    r"uses:\s*paruff/ufawkespipe/\.github/workflows/[\w-]+\.yml@(.+)", re.IGNORECASE
+    r"uses:\s*ufawkes/ufawkespipe/\.github/workflows/[\w-]+\.yml@(.+)", re.IGNORECASE
 )
 
 
@@ -19,6 +19,13 @@ def test_every_pinned_call_uses_the_same_release() -> None:
     }
     assert len(pins) == 1, pins
     assert re.fullmatch(r"[0-9a-f]{40} # v\d+\.\d+\.\d+", pins.pop())
+
+
+def test_no_call_names_the_old_owner() -> None:
+    # GitHub redirects git after a transfer, but not a reusable workflow call.
+    old = re.compile(r"uses:\s*paruff/ufawkespipe/", re.IGNORECASE)
+    stale = [f.name for f in WORKFLOWS.glob("*.yml") if old.search(f.read_text())]
+    assert stale == []
 
 
 def test_security_scan_still_gates_every_severity_and_secrets() -> None:

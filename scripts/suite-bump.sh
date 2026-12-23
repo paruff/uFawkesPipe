@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # scripts/suite-bump.sh <release-tag> [--dry-run] [repo...]
 # Move every suite repo to one uFawkesPipe release (ci-pipeline spec R3): rewrites each
-# `uses: paruff/uFawkesPipe/.github/workflows/<file>@<sha>` to the SHA of <release-tag>
+# `uses: uFawkes/uFawkesPipe/.github/workflows/<file>@<sha>` to the SHA of <release-tag>
+# (a call that still names the old owner, paruff, is moved to uFawkes)
 # and opens one PR per repo that changed. --dry-run clones and rewrites but pushes
 # nothing and prints each repo's diff. Default repos: the seven of the suite.
 #
 #   scripts/suite-bump.sh --rewrite <sha> <tag> <file>...   rewrite files in place (tests)
 set -euo pipefail
 
-OWNER="${BUMP_OWNER:-paruff}"
+OWNER="${BUMP_OWNER:-uFawkes}"
 PIPE="${BUMP_PIPE_REPO:-uFawkesPipe}"
 DEFAULT_REPOS=(uFawkes.dev uFawkesAI uFawkesObs uFawkesPipe uFawkesDevX uFawkesDojo fawkes)
 
@@ -25,10 +26,10 @@ rewrite() {
 import re, sys
 sha, tag, files = sys.argv[1], sys.argv[2], sys.argv[3:]
 # Matches the repo name in any case (uFawkesPipe / ufawkespipe), an optional trailing "# comment".
-pat = re.compile(r"(paruff/ufawkespipe/\.github/workflows/[A-Za-z0-9._-]+@)[0-9a-f]{40}([ \t]*#[^\n]*)?", re.I)
+pat = re.compile(r"(?:ufawkes|paruff)/ufawkespipe(/\.github/workflows/[A-Za-z0-9._-]+@)[0-9a-f]{40}([ \t]*#[^\n]*)?", re.I)
 for f in files:
     s = open(f).read()
-    new = pat.sub(lambda m: f"{m.group(1)}{sha} # {tag}", s)
+    new = pat.sub(lambda m: f"uFawkes/uFawkesPipe{m.group(1)}{sha} # {tag}", s)
     if new != s:
         open(f, "w").write(new)
         print(f)

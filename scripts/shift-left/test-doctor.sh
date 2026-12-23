@@ -321,6 +321,12 @@ YML
   doctor "$R"
   check "a remote hook's missing tool fails D2 by name" says "FAIL +D2 .*trivy.*nosuchscanner"
   check "only D2 fails" fails_only D2
+  sed -i.bak 's#github.com/paruff/uFawkesPipe#github.com/uFawkes/uFawkesPipe#' "$R/.pre-commit-config.yaml" && rm "$R/.pre-commit-config.yaml.bak"
+  git -C "$R" add -A
+  python3 -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute("insert or replace into repos values (?, ?, ?)", sys.argv[2:]); c.commit()' \
+    "$PRE_COMMIT_HOME/db.db" https://github.com/uFawkes/uFawkesPipe v9.9.9 "$R"
+  doctor "$R"
+  check "the same hook under the uFawkes org fails D2 too" says "FAIL +D2 .*trivy.*nosuchscanner"
 }
 
 # A gh that answers D7's two calls from $GH_MODE: unauth, ok, none, unrelated, error.

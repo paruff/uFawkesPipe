@@ -32,7 +32,7 @@ on:
         description: "Signer identity the verify step requires; change it in a fork or copy"
         required: false
         type: string
-        default: '^https://github\.com/paruff/uFawkesPipe/\.github/workflows/reusable-image-sign\.yml@'
+        default: '(?i)^https://github\.com/uFawkes/uFawkesPipe/\.github/workflows/reusable-image-sign\.yml@'
       certificate-oidc-issuer:
         description: "OIDC issuer the verify step requires"
         required: false

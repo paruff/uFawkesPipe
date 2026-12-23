@@ -125,6 +125,22 @@ jobs:
 YML
 parity "$R"
 check "a call to Pipe's reusable Pre-flight runs every stage" test "$rc" -eq 0
+scenario reusable-org
+cat > "$R/.github/workflows/ci.yml" << 'YML'
+jobs:
+  preflight:
+    uses: uFawkes/uFawkesPipe/.github/workflows/reusable-preflight.yml@v1.9.0
+YML
+parity "$R"
+check "so does a call under the uFawkes org" test "$rc" -eq 0
+scenario reusable-stranger
+cat > "$R/.github/workflows/ci.yml" << 'YML'
+jobs:
+  preflight:
+    uses: someone/uFawkesPipe/.github/workflows/reusable-preflight.yml@v1.9.0
+YML
+parity "$R"
+check "a call under any other owner doesn't count" test "$rc" -eq 1
 scenario other-reusable
 cat > "$R/.github/workflows/ci.yml" << 'YML'
 jobs:

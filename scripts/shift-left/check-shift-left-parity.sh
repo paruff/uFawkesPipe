@@ -62,7 +62,8 @@ local_only, ci_only = lists["local-only"], lists["ci-only"]
 ci_stages = set()
 ci_hooks = set()  # hooks CI runs by id
 ci_refs = []  # (id, workflow, line number) for each such line
-REUSABLE = re.compile(r"uses:\s*paruff/ufawkespipe/\.github/workflows/reusable-preflight\.ya?ml@", re.I)
+# paruff is the owner before the move to the uFawkes org (2026-12-22)
+REUSABLE = re.compile(r"uses:\s*(?:ufawkes|paruff)/ufawkespipe/\.github/workflows/reusable-preflight\.ya?ml@", re.I)
 
 def triggers(wf):
     # a workflow with no readable `on:` is treated as triggerable, never silently dropped
