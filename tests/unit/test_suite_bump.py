@@ -26,14 +26,23 @@ def rewrite(tmp_path, text):
 
 @pytest.mark.unit
 class TestSuiteBumpRewrite:
-    def test_bumps_the_sha_and_replaces_the_version_comment(self, tmp_path):
+    def test_bumps_the_sha_and_comment_and_moves_the_call_to_the_org(self, tmp_path):
         changed, text = rewrite(
             tmp_path,
             f"    uses: paruff/uFawkesPipe/.github/workflows/reusable-lint.yml@{OLD} # v1.2.1\n",
         )
         assert changed
         assert text == (
-            f"    uses: paruff/uFawkesPipe/.github/workflows/reusable-lint.yml@{NEW} # v9.9.9\n"
+            f"    uses: uFawkes/uFawkesPipe/.github/workflows/reusable-lint.yml@{NEW} # v9.9.9\n"
+        )
+
+    def test_keeps_a_call_that_already_names_the_org(self, tmp_path):
+        _, text = rewrite(
+            tmp_path,
+            f"    uses: uFawkes/uFawkesPipe/.github/workflows/reusable-lint.yml@{OLD}\n",
+        )
+        assert text == (
+            f"    uses: uFawkes/uFawkesPipe/.github/workflows/reusable-lint.yml@{NEW} # v9.9.9\n"
         )
 
     def test_matches_the_repo_name_in_any_case(self, tmp_path):

@@ -10,7 +10,7 @@
 #
 # Verify a published image (cosign v3+: signatures are OCI referrers):
 #   cosign verify ghcr.io/paruff/ufawkes-ci@<digest> \
-#     --certificate-identity-regexp '^https://github.com/paruff/uFawkesPipe/' \
+#     --certificate-identity-regexp '(?i)^https://github\.com/(uFawkes|paruff)/uFawkesPipe/' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
 name: Build ufawkes-ci image
@@ -240,7 +240,7 @@ jobs:
       - name: Signature is valid and was made by this repo's workflow
         run: |
           cosign verify "${IMAGE}@${DIGEST}" \
-            --certificate-identity-regexp '^https://github.com/paruff/uFawkesPipe/' \
+            --certificate-identity-regexp '(?i)^https://github\.com/uFawkes/uFawkesPipe/' \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
       - name: Acceptance checks against the pushed digest
         run: bash images/ci/tests/verify.sh "${IMAGE}@${DIGEST}"

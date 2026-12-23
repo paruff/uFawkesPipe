@@ -31,11 +31,11 @@ pinned="$(python3 -c '
 import sys, yaml
 for r in (yaml.safe_load(open(sys.argv[1])) or {}).get("repos") or []:
     url = str(r.get("repo", ""))
-    if url.lower().rstrip("/").removesuffix(".git").endswith("paruff/ufawkespipe"):
+    if url.lower().rstrip("/").removesuffix(".git").endswith(("ufawkes/ufawkespipe", "paruff/ufawkespipe")):
         print(url, r.get("rev", ""))
         break
 ' "$root/.pre-commit-config.yaml")" || die "cannot read $root/.pre-commit-config.yaml"
-[[ -n "$pinned" ]] || die "no paruff/uFawkesPipe repo in .pre-commit-config.yaml, so there is no pinned rev to run $tool from"
+[[ -n "$pinned" ]] || die "no uFawkes/uFawkesPipe repo in .pre-commit-config.yaml, so there is no pinned rev to run $tool from"
 repo="${pinned% *}"
 rev="${pinned##* }"
 

@@ -60,6 +60,12 @@ chmod +x "$TMP/bin/pre-commit"
 PATH="$TMP/bin:$PATH" shim "$R" echo-tool c
 check "installs the hook environments, then runs it" test "$out" = "from clone: args=c stdin=IN"
 
+echo "A config that names the uFawkes org:"
+sed -i.bak 's#github.com/paruff/#github.com/uFawkes/#' "$R/.pre-commit-config.yaml" && rm "$R/.pre-commit-config.yaml.bak"
+record https://github.com/uFawkes/uFawkesPipe v9.9.9 "$TMP/clone"
+shim "$R" echo-tool d
+check "runs from the org's clone too" test "$out" = "from clone: args=d stdin=IN"
+
 echo "Failures are loud:"
 shim "$R" no-such-tool
 check "an unknown tool fails" test "$rc" -ne 0

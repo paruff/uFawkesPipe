@@ -20,7 +20,7 @@ jobs:
   # ─── Stage 0: Pre-flight ──────────────────────────────────────────────────
   preflight:
     name: Pre-flight
-    uses: paruff/uFawkesPipe/.github/workflows/reusable-preflight.yml@82f71c11a71824aa39304ccdb5ef022815449649 # v3.1.0
+    uses: uFawkes/uFawkesPipe/.github/workflows/reusable-preflight.yml@82f71c11a71824aa39304ccdb5ef022815449649 # v3.1.0
     with:
       pr-size-limit: 0
       # The hook stages run in the suite's CI image (ci-pipeline spec R4).
@@ -30,7 +30,7 @@ jobs:
   lint:
     name: Static Analysis
     needs: [preflight]
-    uses: paruff/uFawkesPipe/.github/workflows/reusable-lint.yml@82f71c11a71824aa39304ccdb5ef022815449649 # v3.1.0
+    uses: uFawkes/uFawkesPipe/.github/workflows/reusable-lint.yml@82f71c11a71824aa39304ccdb5ef022815449649 # v3.1.0
     with:
       formatter: ruff
 
@@ -38,7 +38,7 @@ jobs:
   security:
     name: Security Scanning
     needs: [lint]
-    uses: paruff/uFawkesPipe/.github/workflows/reusable-security-scanning.yml@82f71c11a71824aa39304ccdb5ef022815449649 # v3.1.0
+    uses: uFawkes/uFawkesPipe/.github/workflows/reusable-security-scanning.yml@82f71c11a71824aa39304ccdb5ef022815449649 # v3.1.0
     with:
       scan-type: all
       # An exact list: name every severity to keep gating on all of them.
@@ -51,7 +51,7 @@ jobs:
   dependency-review:
     name: Dependency Review
     needs: [lint]
-    uses: paruff/uFawkesPipe/.github/workflows/reusable-dependency-review.yml@82f71c11a71824aa39304ccdb5ef022815449649 # v3.1.0
+    uses: uFawkes/uFawkesPipe/.github/workflows/reusable-dependency-review.yml@82f71c11a71824aa39304ccdb5ef022815449649 # v3.1.0
     with:
       fail-on-severity: high
 
@@ -59,7 +59,7 @@ jobs:
   build:
     name: Build & Validate
     needs: [security, dependency-review]
-    uses: paruff/uFawkesPipe/.github/workflows/reusable-build.yml@82f71c11a71824aa39304ccdb5ef022815449649 # v3.1.0
+    uses: uFawkes/uFawkesPipe/.github/workflows/reusable-build.yml@82f71c11a71824aa39304ccdb5ef022815449649 # v3.1.0
     with:
       fail-on-latest: true
       coverage-paths: "tests/unit"

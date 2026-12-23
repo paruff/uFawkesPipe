@@ -37,6 +37,6 @@ spec:
   destination:
     namespace: selftest
   source:
-    repoURL: https://github.com/paruff/uFawkesPipe.git
+    repoURL: https://github.com/uFawkes/uFawkesPipe.git
     targetRevision: main
     path: tests/fixtures/manifests/kustomize

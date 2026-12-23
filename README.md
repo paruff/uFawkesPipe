@@ -181,7 +181,7 @@ at the commit SHA of a release tag, with the tag as a comment**, and keeps no co
 ```yaml
 jobs:
   preflight:
-    uses: paruff/uFawkesPipe/.github/workflows/reusable-preflight.yml@<40-hex SHA of the tag> # v3.1.0
+    uses: uFawkes/uFawkesPipe/.github/workflows/reusable-preflight.yml@<40-hex SHA of the tag> # v3.1.0
 ```
 
 | Reusable | Does | Inputs | Outputs | Secrets |
@@ -223,12 +223,12 @@ on:
     types: [opened, synchronize, reopened, labeled, unlabeled]
 jobs:
   preflight:
-    uses: paruff/uFawkesPipe/.github/workflows/reusable-preflight.yml@<SHA> # <tag>
+    uses: uFawkes/uFawkesPipe/.github/workflows/reusable-preflight.yml@<SHA> # <tag>
     with:
       pr-size-mode: block
       pre-commit-scope: changed
   lint:
-    uses: paruff/uFawkesPipe/.github/workflows/reusable-lint.yml@<SHA> # <tag>
+    uses: uFawkes/uFawkesPipe/.github/workflows/reusable-lint.yml@<SHA> # <tag>
     with:
       formatter: ruff
       python-requirements: requirements-dev.txt
@@ -252,7 +252,7 @@ not `0`, or no `coverage.xml` is written), then:
     if: ${{ !cancelled() }}  # comment even when the coverage threshold failed
     permissions:
       pull-requests: write
-    uses: paruff/uFawkesPipe/.github/workflows/reusable-coverage-comment.yml@<SHA> # <tag>
+    uses: uFawkes/uFawkesPipe/.github/workflows/reusable-coverage-comment.yml@<SHA> # <tag>
 ```
 
 `reusable-security-scanning.yml`: despite its name, `fail-on-critical` (default `true`) fails a
@@ -380,7 +380,7 @@ jobs:
       id-token: write
       security-events: write
       pull-requests: write
-    uses: paruff/uFawkesPipe/.github/workflows/reusable-python-service-golden-path.yml@<SHA> # <tag>
+    uses: uFawkes/uFawkesPipe/.github/workflows/reusable-python-service-golden-path.yml@<SHA> # <tag>
     with:
       image-name: org/nps
       working-directory: services/nps
@@ -388,11 +388,12 @@ jobs:
 ```
 
 A keyless signature names the workflow that signed, so images signed here carry uFawkesPipe's
-`reusable-image-sign.yml` as identity, whichever repository called it. Check the repository too:
+`reusable-image-sign.yml` as identity, whichever repository called it. Images signed before
+2026-12-22 name the old owner, `paruff`. Check the repository too:
 
 ```bash
 cosign verify ghcr.io/org/nps@<digest> \
-  --certificate-identity-regexp '^https://github\.com/paruff/uFawkesPipe/\.github/workflows/reusable-image-sign\.yml@' \
+  --certificate-identity-regexp '(?i)^https://github\.com/(uFawkes|paruff)/uFawkesPipe/\.github/workflows/reusable-image-sign\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-github-workflow-repository org/repo
 ```
@@ -429,7 +430,7 @@ runner's platform only.
 **Hook stages in the CI image.** Pass `ci-image: ghcr.io/paruff/ufawkes-ci@sha256:<digest>` to
 `reusable-preflight.yml` and its hook stages run in that container, with the same toolchain as a laptop
 (spec R4). The ref must be this repo's image **by digest**; anything else fails the job. The image is
-signed (cosign, keyless): `cosign verify ghcr.io/paruff/ufawkes-ci@<digest> --certificate-identity-regexp '^https://github.com/paruff/uFawkesPipe/' --certificate-oidc-issuer https://token.actions.githubusercontent.com`.
+signed (cosign, keyless): `cosign verify ghcr.io/paruff/ufawkes-ci@<digest> --certificate-identity-regexp '(?i)^https://github\.com/(uFawkes|paruff)/uFawkesPipe/' --certificate-oidc-issuer https://token.actions.githubusercontent.com`.
 
 **Self-hosted runner.** `runner` is honoured only when the caller was triggered by `workflow_dispatch`;
 every other event runs on `ubuntu-latest`, whatever is passed.
