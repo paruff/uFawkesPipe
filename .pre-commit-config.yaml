@@ -37,7 +37,7 @@ repos:
   # Python — Ruff (lint + format, replaces flake8/black/isort)
   # ============================================================================
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6
+    rev: v0.17.7
     hooks:
       - id: ruff
         name: Lint Python with Ruff
@@ -120,7 +120,7 @@ repos:
   # Shell Formatting (shfmt)
   # ============================================================================
   - repo: https://github.com/scop/pre-commit-shfmt
-    rev: v3.14.1-1
+    rev: v3.15.0-1
     hooks:
       - id: shfmt
         name: Format shell scripts with shfmt
@@ -131,7 +131,7 @@ repos:
   # Go Code Quality
   # ============================================================================
   - repo: https://github.com/golangci/golangci-lint
-    rev: v2.15.0
+    rev: v2.16.0
     hooks:
       - id: golangci-lint
         name: Lint Go code
@@ -141,7 +141,7 @@ repos:
   # Terraform (for repos with infra/)
   # ============================================================================
   - repo: https://github.com/antonbabenko/pre-commit-terraform
-    rev: v1.109.5
+    rev: v1.110.0
     hooks:
       - id: terraform_fmt
         exclude: ^tests/fixtures/terraform/  # self-test fixture
@@ -219,7 +219,7 @@ repos:
         name: Lint GitHub Actions workflows (actionlint)
 
   - repo: https://github.com/python-jsonschema/check-jsonschema
-    rev: 0.39.0
+    rev: 0.40.0
     hooks:
       - id: check-github-workflows
         name: Validate workflow schemas
