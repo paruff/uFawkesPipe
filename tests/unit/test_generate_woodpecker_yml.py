@@ -365,6 +365,13 @@ class TestNotifyObsStage:
         body = (tmp_path / "body").read_text() if (tmp_path / "body").exists() else ""
         return done, json.loads(body) if body else None, tmp_path
 
+    def test_status_is_read_when_the_step_runs(self):
+        # Woodpecker fills in ${...} before the run, when CI_PIPELINE_STATUS isn't set
+        # yet, so ${CI_PIPELINE_STATUS:-success} reported every failed run as a success.
+        cmds = " ".join(_step(self._enabled(), "notify-obs")["commands"])
+        assert "$CI_PIPELINE_STATUS" in cmds
+        assert "${CI_PIPELINE_STATUS" not in cmds
+
     def test_posts_a_schema_shaped_deployment_event(self, tmp_path):
         done, event, _ = self._run(tmp_path, "success")
         assert done.returncode == 0, done.stderr

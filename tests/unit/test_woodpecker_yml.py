@@ -1240,7 +1240,9 @@ class TestNotifyObsLeadTimeAndFailure:
         _, commands = self._commands(woodpecker_config)
         dora = commands[commands.find("schema_version") :]
         assert '"status": "success"' not in dora
-        assert "CI_PIPELINE_STATUS" in commands
+        # Without braces: Woodpecker fills in ${...} before the run, when this isn't set.
+        assert "$CI_PIPELINE_STATUS" in commands
+        assert "${CI_PIPELINE_STATUS" not in commands
         assert "failed" in commands
 
     def test_payload_carries_lead_time_fields(self, woodpecker_config):
