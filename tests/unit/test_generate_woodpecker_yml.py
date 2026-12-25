@@ -494,3 +494,77 @@ class TestPackImageHasCaCertificates:
     def test_generated_cnb_build_uses_a_pack_with_ca_certificates(self):
         image = _step(_contract(), "build")["image"]
         assert _pack_version(image) >= MIN_PACK_WITH_CA_CERTS, image
+
+
+def _runs_on(step, event):
+    """Whether Woodpecker keeps this step for `event` on main."""
+    events = step.get("when", {}).get("event", event)
+    return event in ([events] if isinstance(events, str) else events)
+
+
+def _waits_for(steps, name):
+    """Every step that must finish before `name` starts, directly or not."""
+    by_name = {s["name"]: s for s in steps}
+    found, todo = set(), list(by_name[name].get("depends_on", []))
+    while todo:
+        dep = todo.pop()
+        if dep not in found:
+            found.add(dep)
+            todo += by_name[dep].get("depends_on", [])
+    return found
+
+
+@pytest.mark.unit
+class TestStepOrder:
+    """One `depends_on` makes Woodpecker start every step that has none at once. With
+    lint and test both on, the image was pushed and a successful deployment reported
+    before the tests had run."""
+
+    CHECKS = frozenset(
+        ["lint", "test", "sast", "sast-trivy", "sast-bandit", "dependency-scan"]
+    )
+
+    def _steps(self, builder, **stages):
+        contract = _contract(build={"builder": builder})
+        for name in ("deploy", "notify_obs"):
+            contract["stages"][name] = {"enabled": True}
+        contract["stages"].update(stages)
+        return yaml.safe_load(gen.render(contract))["steps"]
+
+    @pytest.mark.parametrize("builder", ["cnb", "docker"])
+    def test_every_later_step_waits_for_every_check(self, builder):
+        steps = self._steps(builder)
+        for step in steps:
+            if step["name"] not in self.CHECKS:
+                assert _waits_for(steps, step["name"]) >= self.CHECKS, step["name"]
+
+    def test_build_scan_push_deploy_and_notify_run_in_that_order(self):
+        steps = self._steps("docker")
+        order = ["build", "image-scan", "push", "deploy", "notify-obs"]
+        for i, name in enumerate(order):
+            assert _waits_for(steps, name) >= set(order[:i]), name
+
+    def test_checks_still_start_together_and_test_waits_for_lint(self):
+        steps = {s["name"]: s for s in self._steps("docker")}
+        for name in self.CHECKS - {"test"}:
+            assert "depends_on" not in steps[name], name
+        assert steps["test"]["depends_on"] == ["lint"]
+
+    @pytest.mark.parametrize("builder", ["cnb", "docker"])
+    @pytest.mark.parametrize("event", ["push", "manual", "pull_request"])
+    def test_no_step_waits_for_one_its_event_filters_out(self, builder, event):
+        # Woodpecker rejects the whole file: "depends on step 'x' which is filtered out".
+        steps = self._steps(
+            builder,
+            dast={"enabled": True, "target_url": "http://app:8000"},
+            defectdojo={"enabled": True},
+        )
+        kept = {s["name"] for s in steps if _runs_on(s, event)}
+        for step in steps:
+            if step["name"] in kept:
+                assert set(step.get("depends_on", [])) <= kept, step["name"]
+
+    def test_without_lint_the_steps_stay_in_file_order(self):
+        # No depends_on anywhere: Woodpecker runs the steps one after the other.
+        steps = self._steps("docker", lint={"enabled": False})
+        assert not [s["name"] for s in steps if "depends_on" in s]
