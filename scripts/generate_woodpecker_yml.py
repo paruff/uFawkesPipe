@@ -574,7 +574,8 @@ def _notify_obs_step(contract: dict) -> dict:
         "environment": environment,
         "commands": [
             '[ -n "$DORA_INGESTION_URL" ] || { echo "dora_ingestion_url secret is not set"; exit 1; }',
-            'DEPLOY_STATUS=success; [ "${CI_PIPELINE_STATUS:-success}" = "success" ] || DEPLOY_STATUS=failed',
+            # No braces: Woodpecker fills in ${...} before the run, when this isn't set yet.
+            'DEPLOY_STATUS=success; [ "$CI_PIPELINE_STATUS" = "success" ] || DEPLOY_STATUS=failed',
             _DORA_BODY_CMD,
             # Arguments built with `set --` so no ${...} reaches Woodpecker's pre-processor.
             'set -- -s -o /dev/null -w "%{http_code}" -X POST "$DORA_INGESTION_URL/event" -H "Content-Type: application/json"',

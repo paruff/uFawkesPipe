@@ -544,7 +544,8 @@ steps:
       - . /drone/src/scripts/dora-log.sh
       - dora_start "notify-obs"
       # CI_PIPELINE_STATUS is success or failure; the schema calls a failure "failed".
-      - DEPLOY_STATUS=success; [ "${CI_PIPELINE_STATUS:-success}" = "success" ] || DEPLOY_STATUS=failed
+      # No braces: Woodpecker fills in ${...} before the run, when this isn't set yet.
+      - DEPLOY_STATUS=success; [ "$CI_PIPELINE_STATUS" = "success" ] || DEPLOY_STATUS=failed
       - |
         if [ -n "${OTEL_ENDPOINT:-}" ]; then
           curl -sf -X POST "${OTEL_ENDPOINT}/v1/traces" \
