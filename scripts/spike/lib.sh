@@ -13,6 +13,6 @@ make_app() { # make_app <dir>
 wp() { # wp <app dir> <event> [extra flags]  — run its .woodpecker.yml for real, in Docker
   local d="$1" ev="$2"; shift 2
   docker run --rm --user 0 -v /var/run/docker.sock:/var/run/docker.sock -v "$d:$d" -w "$d" "$CLI" \
-    exec --local --repo-path "$d" --backend-engine docker --pipeline-event "$ev" \
+    exec --local --repo-path "$d" --backend-engine docker --backend-docker-volumes /var/run/docker.sock:/var/run/docker.sock --pipeline-event "$ev" \
     --commit-branch main --commit-sha "$(git -C "$d" rev-parse HEAD)" --repo dojo/my-artifact-app "$@" .woodpecker.yml
 }
