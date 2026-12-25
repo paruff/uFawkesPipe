@@ -79,7 +79,13 @@ steps:
   environment: {REF: "localhost:5001/dojo/my-artifact-app", TAG: "${CI_COMMIT_SHA:0:7}"}
   commands: ["sh deploy.sh"]
   depends_on: [sign]
-  when: {event: [push, manual, deployment], branch: main}
+  when: {event: [push, manual], branch: main}
+- name: promote
+  image: docker:24-cli
+  environment: {REF: "localhost:5001/dojo/my-artifact-app", TAG: "${CI_COMMIT_SHA:0:7}"}
+  commands: ["sh deploy.sh"]
+  depends_on: []
+  when: {event: deployment}
 Y
 commit() { git -C $app add -A; git -C $app -c user.name=spike -c user.email=spike@example.invalid commit -qm "$1"; echo "commit $(git -C $app rev-parse --short=7 HEAD): $1"; }
 run() { wp $app "$@" --repo-trusted-volumes --secrets-file /tmp/a.secrets.yaml 2>&1 | grep -vE 'Pull|Download|Waiting|Verifying|fs layer|Digest:|Status:|Consider|▶' | tail -14; echo "exit ${PIPESTATUS[0]}"; }
@@ -91,10 +97,8 @@ show() { for e in staging:8091 production:8092; do echo "${e%:*}: $(curl -s -m 3
 commit "Pipeline"
 say "1. manual run: build once, sign, deploy to staging"; run manual; show; G1=$(git -C $app rev-parse HEAD)
 say "2. the same commit to production: a deployment event, no rebuild"; run deployment --pipeline-deploy-to production; show
-say "3. a failing test"; touch $app/fail-tests; commit "Break a test"; run manual; show
-say "4. an image that never gets healthy"; rm $app/fail-tests; echo 'raise SystemExit("broken on purpose")' | cat - $app/src/app.py > /tmp/x && mv /tmp/x $app/src/app.py; commit "Break the app"; run manual; show
+say "3. a pull request: checks only"; run pull_request; show
 say "5. somebody replaces the image under the commit's tag"; git -C $app checkout -q $G1; S7=$(git -C $app rev-parse --short=7 HEAD)
 printf 'FROM %s\nRUN echo tampered > /t\n' "$R:$S7" | docker build -q -t $R:$S7 - >/dev/null; docker push -q $R:$S7; run deployment --pipeline-deploy-to production; show
-say "6. today's gate levels for this image"
-for s in LOW,MEDIUM,HIGH,CRITICAL HIGH,CRITICAL CRITICAL; do echo "$s $(docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.74.0 image --quiet --scanners vuln --severity $s --format json $R:$S7 | jq '[.Results[]?.Vulnerabilities[]?]|length') all, $(docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.74.0 image --quiet --scanners vuln --ignore-unfixed --severity $s --format json $R:$S7 | jq '[.Results[]?.Vulnerabilities[]?]|length') with a fix"; done
+say "6. an environment that does not exist"; run deployment --pipeline-deploy-to moon
 exit 0
