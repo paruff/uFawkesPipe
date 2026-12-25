@@ -76,6 +76,12 @@ steps:
     - push
     - manual
     branch: main
+  depends_on:
+  - test
+  - sast
+  - sast-trivy
+  - sast-bandit
+  - dependency-scan
 - name: image-scan
   image: aquasec/trivy:latest
   commands:
@@ -87,3 +93,10 @@ steps:
       from_secret: registry_username
     REGISTRY_PASSWORD:
       from_secret: registry_password
+  when:
+    event:
+    - push
+    - manual
+    branch: main
+  depends_on:
+  - build

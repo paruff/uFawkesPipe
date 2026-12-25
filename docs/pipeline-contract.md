@@ -86,6 +86,11 @@ the build step body. See
 [`examples/fawkespipe-contract-migration/`](../examples/fawkespipe-contract-migration/)
 for a worked `.fawkespipe.yml` → `.woodpecker.yml` pair.
 
+**Order.** The checks (`lint`, `sast`, `dependency_scan`) start together, and `test` waits for
+`lint`. Everything after them waits: a failed check means nothing is built, pushed or
+deployed. `notify_obs` runs last and then reports the run as failed. When `lint` or `test` is
+off, the steps run one after the other instead.
+
 `kubernetes:` and `notifications:` are validated but do not yet produce
 pipeline steps — see `docs/KNOWN_LIMITATIONS.md` L-005.
 
